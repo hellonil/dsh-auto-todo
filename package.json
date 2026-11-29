@@ -59,7 +59,8 @@
     "lib/types/**/*.d.ts",
     "cordis.patch.yml",
     "README.zh.md",
-    "docs/assets/*.png"
+    "docs/assets/*.png",
+    "docs/assets/*.svg"
   ],
   "scripts": {
     "bundle": "tsdown",
@@ -103,5 +104,16 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hellonil/dsh-auto-todo.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "todo",
+    "task-board",
+    "checklist"
+  ],
+  "homepage": "https://github.com/hellonil/dsh-auto-todo#readme",
+  "bugs": {
+    "url": "https://github.com/hellonil/dsh-auto-todo/issues"
   }
 }
