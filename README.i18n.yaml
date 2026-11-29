@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/auto-todo/README.md
+/:
+  en: 670a30c11218411b
+  zh: 046294ae05199c33
+/deepseek-ai-dsh-client-ui-auto-todo:
+  en: cbfcf67acd2c172f
+  zh: 9428cb3f69056119
+/deepseek-ai-dsh-client-ui-auto-todo/summary:
+  en: f1b739108de9c2d1
+  zh: 2c7c1e1b5860cd31
+/deepseek-ai-dsh-client-ui-auto-todo/table-of-contents:
+  en: 76368b6b1da79c80
+  zh: 03a4bf09d960f762
+/deepseek-ai-dsh-client-ui-auto-todo/use-this-package:
+  en: b2f85a2cd2caaed2
+  zh: 71e514a04ea0cb81
+/deepseek-ai-dsh-client-ui-auto-todo/use-this-package/minimal-configuration:
+  en: 22d4068600190cba
+  zh: 85853d7d258b697a
+/deepseek-ai-dsh-client-ui-auto-todo/understand-the-implementation:
+  en: a3be093f14808be0
+  zh: 74c224abcb6e82a4
+/deepseek-ai-dsh-client-ui-auto-todo/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-client-ui-auto-todo/model-experience/classification-and-tag-descriptions:
+  en: a81c1b94cfc73660
+  zh: e6638b5483e9ed2b
+/deepseek-ai-dsh-client-ui-auto-todo/model-experience/classification-and-tag-descriptions/what-the-model-sees:
+  en: 3a8208339e729804
+  zh: eea9bf65dd940f1c
+/deepseek-ai-dsh-client-ui-auto-todo/model-experience/classification-and-tag-descriptions/token-effect:
+  en: f00f76d133a8e2b1
+  zh: 1b62a4190978d876
+/deepseek-ai-dsh-client-ui-auto-todo/model-experience/classification-and-tag-descriptions/kv-cache-effect:
+  en: 32ced303466edbed
+  zh: 7f136535ca08c724
+/deepseek-ai-dsh-client-ui-auto-todo/known-limitations-and-deferred-work:
+  en: f01cd3bef47ecbef
+  zh: d467e47f68d79db7
+/deepseek-ai-dsh-client-ui-auto-todo/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: bd8a8936229e035e

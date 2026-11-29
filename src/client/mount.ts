@@ -1,0 +1,107 @@
+/** Mount the daily task board and the right-sidebar list. */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from 'dsh-auto-todo/remote'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { IconChecklistOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import { AutoTodoIcon } from './AutoTodoIcon.tsx'
+import { TodayMustTitle } from './TodayMust.tsx'
+import { WorkspaceMain, WorkspaceSidebar } from './WorkspacePanels.tsx'
+import type { ModelActions } from './model-actions.ts'
+import { captureBoardImport } from './board-seed.ts'
+import { createWorkspaceBoard } from './workspace-board.ts'
+import { createTaskActions } from './task-actions.ts'
+import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
+import boardCss from './AutoTodoPage.css?inline'
+
+/** Sidebar entry and main panel id. */
+export const PANEL_ID = 'auto-todo' as MainPanelId
+
+/** Services required to register the panel. */
+export const inject = ['slots', 'locale', 'remote', 'sidebarRightTabs']
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface LocaleNamespaceMap {
+    /** Tasks and stats copy. */
+    'autoTodo': keyof typeof zh
+  }
+}
+
+/**
+ * Register the tasks panel for this plugin's lifetime.
+ * @param ctx - client plugin context.
+ * @returns nothing. Disposing the plugin removes the panel and the dictionaries.
+ */
+export function mountBoard(ctx: Context): void {
+  ctx.effect(() => {
+    const style = document.createElement('style')
+    style.dataset.pluginCss = 'dsh-auto-todo'
+    style.textContent = boardCss
+    document.head.appendChild(style)
+    return () => { style.remove() }
+  }, 'auto-todo: board styles')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'auto-todo: dictionaries')
+  const t = ctx.locale.bind(NS)
+  const importSource = captureBoardImport()
+  const api = ctx.remote.autoTodoModel
+  const workspace = createWorkspaceBoard({
+    boardSnapshot: revision => read(api.boardSnapshot(revision)),
+    boardImport: snapshot => read(api.boardImport(snapshot)),
+    boardApply: operation => read(api.boardApply(operation)),
+  }, importSource)
+  const { store, status, retry: retrySync } = workspace
+  ctx.effect(() => workspace.dispose, 'auto-todo: workspace sync')
+  const model: ModelActions = {
+    settings: () => read(api.settings()),
+    save: request => read(api.save(request)),
+    models: (request, signal) => read(api.models(request, signal)),
+    classify: (task, signal) => read(api.classify(task, signal)),
+    describeTag: (content, signal) => read(api.describeTag(content, signal)),
+  }
+  const { activity, dispose, ...tasks } = createTaskActions(store, model)
+  ctx.effect(() => dispose, 'auto-todo: task classification')
+  const hooks = { board: store, activity, syncState: status }
+  const activateMain = () => workspace.attach(true)
+  const activateSidebar = () => workspace.attach(false)
+  const now = Date.now
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: PANEL_ID,
+    locale: NS,
+    inject: () => ({ actions: store.actions, now, model, tasks, hooks, activate: activateMain, retrySync }),
+  }, WorkspaceMain))
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: PANEL_ID,
+    order: 40,
+    locale: NS,
+    label: () => t('panel'),
+  }, AutoTodoIcon))
+  const kind = 'auto-todo'
+  const id = 'dsh-auto-todo'
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id, kind, title: () => t('panel'),
+    guide: [{ id: 'today', order: 45, title: () => t('panel'), description: () => t('sidebar.today'), icon: IconChecklistOutlineRegular }],
+  }), 'auto-todo: right sidebar tab')
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab', key: id, locale: NS,
+    inject: () => ({
+      now, actions: { setCompleted: store.actions.setCompleted }, tasks, hooks, activate: activateSidebar, retrySync,
+    }),
+  }, WorkspaceSidebar))
+  ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab.title', key: id, locale: NS,
+  }, TodayMustTitle))
+}
+
+async function read<T>(result: Promise<RemoteResult<T>>): Promise<T> {
+  const settled = await result
+  if (!settled.ok) throw settled.error
+  return settled.value
+}

@@ -1,0 +1,11 @@
+/node_modules/
+/.workspace-node_modules/
+.DS_Store
+*.tgz
+*.tsbuildinfo
+/lib/*.map
+/lib/types/**/*.map
+/lib/types/**/*.js
+/data/
+/src/client/seed/board.json
+/lib/types/client/seed/board.json

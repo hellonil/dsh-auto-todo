@@ -1,0 +1,116 @@
+/** Input and row presentation shared by the board and today's sidebar list. */
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import { AI_NOTE, timeSpans, type Tag, type Task } from './board-model.ts'
+import type { Translate } from './AutoTodoPage.tsx'
+import type { ActivityState } from './task-actions.ts'
+
+/** Named tag swatches accepted by the editor. */
+export const TAG_COLORS = ['white', 'orange', 'amber', 'green', 'cyan', 'blue', 'violet', 'pink', 'red'] as const
+
+const LIGHT_HEX = new Set(['#ffffff', '#fa6710', '#f79410', '#14c370', '#15b8a4'])
+
+/** Resolve the foreground and background of a board tag. */
+export function tagPaint(color: string): { className: string; style?: { background: string; color: string } } {
+  if (color.startsWith('#')) {
+    const ink = LIGHT_HEX.has(color.toLowerCase()) ? '#141414' : '#ffffff'
+    return { className: '', style: { background: color, color: ink } }
+  }
+  if (!(TAG_COLORS as readonly string[]).includes(color)) return { className: '' }
+  return { className: `dsh-auto-todo-swatch-${color}` }
+}
+
+/** Submit Enter outside an IME composition or Shift+Enter. */
+export function submitEnter(event: ReactKeyboardEvent, submit: () => void): void {
+  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  submit()
+}
+
+/** Render the add field shared by a task column and its sidebar view. */
+export function TaskInput({ label, value, onChange, onSubmit }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  onSubmit: (value: string) => void
+}) {
+  return <input aria-label={label} placeholder={label} value={value}
+    onChange={(event) => { onChange(event.target.value) }}
+    onKeyDown={(event) => { submitEnter(event, () => { onSubmit(value) }) }} />
+}
+
+function Title({ task, done }: { task: Task; done: boolean }) {
+  if (done) return <span className="dsh-auto-todo-doneTitle">{task.title}</span>
+  return <span>{timeSpans(task.title).map((span, index) => <span key={`${index}-${span.text}`} className={span.time ? 'dsh-auto-todo-time' : undefined}>{span.text}</span>)}</span>
+}
+
+/** Render a task occurrence and the controls available in its view. */
+export function TaskRow(props: {
+  task: Task
+  date: string
+  tags: Tag[]
+  t: Translate
+  activity?: ActivityState | undefined
+  copied?: boolean
+  collapsed?: boolean
+  paired?: string | undefined
+  child?: boolean
+  onPointerDown?: (event: ReactPointerEvent) => void
+  onMenu?: (event: ReactMouseEvent) => void
+  onOpen?: () => void
+  onToggle: () => void
+  onCopy?: () => void
+}) {
+  const { task, date, t } = props
+  const done = task.completedDates.includes(date)
+  const blocked = !done && Boolean(task.details?.blockedReason?.trim())
+  const tags = props.tags.filter(tag => task.tagIds.includes(tag.id))
+  return (
+    <div className={`dsh-auto-todo-row ${props.collapsed ? 'dsh-auto-todo-collapsed' : ''} ${props.paired !== undefined ? 'dsh-auto-todo-pair' : ''}`} data-row data-kind="task" data-id={task.id}
+      data-draggable={props.onPointerDown !== undefined ? 'true' : undefined} data-column={task.column} data-child={props.child ? 'true' : undefined} data-group={task.groupId ?? undefined}
+      onPointerDown={props.onPointerDown} onContextMenu={props.onMenu}>
+      <button type="button" role="checkbox" aria-label={task.title} aria-checked={done} data-no-drag className={done ? 'dsh-auto-todo-boxOn' : 'dsh-auto-todo-box'} onClick={props.onToggle} />
+      {tags.map((tag) => {
+        const paint = tagPaint(tag.color)
+        return <i key={tag.id} className={`dsh-auto-todo-dot ${paint.className}`} style={paint.style} />
+      })}
+      {props.onOpen === undefined ? <Title task={task} done={done} /> : (
+        <button type="button" className="dsh-auto-todo-taskTitle" aria-haspopup="dialog"
+          aria-label={t('details.open', { title: task.title })} onClick={(event) => {
+          // Pointer gestures on the row already distinguish opening from dragging.
+          if (event.detail === 0) props.onOpen?.()
+        }}><Title task={task} done={done} /></button>
+      )}
+      {blocked && <span className="dsh-auto-todo-pill dsh-auto-todo-blocked">{t('details.blocked')}</span>}
+      {task.recurrence !== 'none' && <span className="dsh-auto-todo-pill">{t(task.recurrence === 'daily' ? 'recurrence.daily' : 'recurrence.weekday')}</span>}
+      {props.onCopy !== undefined && noteLinesFirst(task) && <button type="button" className="dsh-auto-todo-iconBtn" data-no-drag aria-label={props.copied ? t('copy.copied') : t('copy.copy')} onClick={props.onCopy}>{props.copied ? <CheckMark /> : <CopyMark />}</button>}
+      {props.activity !== undefined && <p role="status" className={props.activity === 'classifying' ? 'dsh-auto-todo-status' : 'dsh-auto-todo-fail'}>{t(`status.${props.activity}`)}</p>}
+      {props.paired !== undefined && <div className="dsh-auto-todo-pairBox"><span>{props.paired}</span><span>{task.title}</span></div>}
+    </div>
+  )
+}
+
+function noteLinesFirst(task: Task): boolean {
+  return task.notes[0]?.text.split('\n')[0]?.trim() === AI_NOTE
+}
+
+/** Render the shared outline frame for the board controls. */
+export function Glyph({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  )
+}
+
+function CopyMark() {
+  return (
+    <Glyph>
+      <rect x="8" y="8" width="11" height="11" rx="2" />
+      <path d="M5 15V5h10" />
+    </Glyph>
+  )
+}
+
+function CheckMark() {
+  return <Glyph><path d="M5 12.5 9.5 17 19 7" /></Glyph>
+}

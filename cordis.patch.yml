@@ -1,0 +1,3 @@
+- insert:
+    - id: auto-todo
+      name: 'dsh-auto-todo'
