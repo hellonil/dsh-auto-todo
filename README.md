@@ -20,6 +20,14 @@ Use **Sync** to bring unfinished work forward. The date selector defaults to the
 
 ![](https://raw.githubusercontent.com/hellonil/dsh-auto-todo/main/docs/assets/install.png)
 
+Install from npm with DSH’s `web` profile.
+
+```sh
+dsh plugin --profile web add dsh-auto-todo
+```
+
+Alternatively, install the GitHub Release package.
+
 ```sh
 dsh plugin --profile web add https://github.com/hellonil/dsh-auto-todo/releases/download/v0.1.0/dsh-auto-todo-0.1.0.tgz
 ```

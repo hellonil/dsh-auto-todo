@@ -115,5 +115,9 @@
   "homepage": "https://github.com/hellonil/dsh-auto-todo#readme",
   "bugs": {
     "url": "https://github.com/hellonil/dsh-auto-todo/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

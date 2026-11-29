@@ -20,6 +20,14 @@
 
 ![](https://raw.githubusercontent.com/hellonil/dsh-auto-todo/main/docs/assets/install.png)
 
+通过 npm 安装到 DSH 的 `web` 配置。
+
+```sh
+dsh plugin --profile web add dsh-auto-todo
+```
+
+也可以安装 GitHub Release 安装包。
+
 ```sh
 dsh plugin --profile web add https://github.com/hellonil/dsh-auto-todo/releases/download/v0.1.0/dsh-auto-todo-0.1.0.tgz
 ```
