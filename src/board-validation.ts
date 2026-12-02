@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { boardActions } from './board-actions.ts'
-import type { Board } from './client/board-model.ts'
+import { DEFAULT_PRIORITY, inboxCompletionDate, PRIORITIES, type Board } from './client/board-model.ts'
 
 const date = z.iso.date()
 const time = z.iso.time({ precision: -1 })
@@ -8,6 +8,11 @@ const id = z.string().min(1)
 const count = z.number().int().nonnegative()
 const column = z.enum(['must', 'optional'])
 const recurrence = z.enum(['none', 'daily', 'weekday'])
+const priority = z.enum(PRIORITIES)
+const run = z.object({
+  requestId: id, workspaceId: id, sessionId: id.optional(), startedAt: count.optional(),
+  status: z.enum(['starting', 'submitted', 'failed', 'uncertain']),
+})
 const status = z.enum(['normal', 'archived'])
 const ids = z.array(id)
 const dates = z.array(date)
@@ -18,10 +23,12 @@ const details = z.strictObject({
 const patch = z.strictObject({
   title: z.string().optional(), start: date.optional(), due: date.nullable().optional(),
   time: z.union([time, z.literal('')]).nullable().optional(), recurrence: recurrence.optional(),
-  column: column.optional(), tagIds: ids.optional(), details: details.optional(), progressEntry: z.string().optional(),
+  column: column.optional(), priority: priority.optional(), tagIds: ids.optional(), details: details.optional(), progressEntry: z.string().optional(),
 })
 const task = z.object({
   id, title: z.string(), column, start: date, due: date.nullable(), time: time.nullable(), recurrence,
+  priority: priority.default(DEFAULT_PRIORITY), inboxCompletedOn: date.nullable().optional(),
+  runs: z.record(z.union([z.literal('inbox'), date]), run).optional(),
   tagIds: ids, notes: z.array(z.object({ id, text: z.string() })),
   completedDates: dates, skippedDates: dates, extraDates: dates, order: count, groupId: id.nullable(), createdAt: count,
   revision: count.optional(), details: details.optional(),
@@ -43,7 +50,7 @@ const drop = z.discriminatedUnion('kind', [
 const argumentsByAction = {
   addTask: z.tuple([column, z.string(), date, ids, count]),
   setCompleted: z.tuple([id, date, z.boolean()]),
-  updateTask: z.tuple([id, patch]),
+  updateTask: z.tuple([id, patch, date.optional()]),
   addNote: z.tuple([id, z.string()]),
   updateNote: z.tuple([id, id, z.string()]),
   deleteNote: z.tuple([id, id]),
@@ -59,7 +66,7 @@ const argumentsByAction = {
   clearDay: z.tuple([date]),
   renameGroup: z.tuple([id, z.string()]),
   dissolveGroup: z.tuple([id]),
-  applyDrop: z.tuple([z.object({ kind: z.enum(['task', 'group']), id }), drop]),
+  applyDrop: z.tuple([z.object({ kind: z.enum(['task', 'group']), id }), drop, date.optional()]),
   setViewedDate: z.tuple([date]),
   setListHeight: z.tuple([z.number(), z.number()]),
   reset: z.tuple([date]),
@@ -79,6 +86,7 @@ export function decodeBoard(value: unknown): Board {
   }
   for (const item of parsed.tasks) {
     if (item.due !== null && item.due < item.start) throw new Error('Invalid task date range')
+    if (item.column === 'optional' && item.inboxCompletedOn === undefined) item.inboxCompletedOn = inboxCompletionDate(item)
     if (item.groupId !== null && groups.get(item.groupId)?.column !== item.column) throw new Error('Invalid task group')
     if (item.tagIds.some(tag => !tags.has(tag))) throw new Error('Missing task tag')
   }

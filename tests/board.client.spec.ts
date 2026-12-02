@@ -8,8 +8,9 @@ import {
   moveToInspiration, mustOn, noteLines, passedDragThreshold, pointerBand, renameGroup, resetBoard, rowsFor,
   saveTag, setCompleted, setInspirationStatus, setListHeight, setViewedDate, syncDay,
   timeSpans, togglePin, toggleTaskTag, unfinishedCount, unfinishedDays, updateNote, updateTask, visibleOn,
-  weekStart, weekdayIndex, type Board, type Task,
+  weekStart, weekdayIndex, getTaskRun, isTaskCompleted, taskRunKey, type Board, type Task,
 } from '../src/client/board-model.ts'
+import { decodeBoard, decodeBoardOperation } from '../src/board-validation.ts'
 import {
   activity, clampHeatEnd, columnRate, heatBand, heatOrigin, heatWeeks, ideaInsight, percentOf, rateBetween, tagInsight,
 } from '../src/client/board-stats.ts'
@@ -155,6 +156,73 @@ describe('board model', () => {
     expect(other.skippedDates).toContain(DAY)
   })
 
+  it('migrates legacy inbox completion once without changing original dates', () => {
+    const draft = board()
+    const item = task(draft, 'optional', 'Legacy inbox', '2026-11-20')
+    delete item.priority
+    delete item.inboxCompletedOn
+    item.due = DAY
+    item.skippedDates = [DAY]
+    item.extraDates = ['2026-11-27']
+    item.completedDates = ['2026-11-27', '2026-11-20', DAY, '2026-11-28']
+    const migrated = decodeBoard(draft)
+    expect(migrated.tasks[0]).toMatchObject({ priority: 'P3', inboxCompletedOn: '2026-11-27', completedDates: item.completedDates })
+    expect(isTaskCompleted(migrated.tasks[0]!, '2026-12-01')).toBe(true)
+    setCompleted(migrated, item.id, '2026-12-01', false, DAY)
+    expect(isTaskCompleted(migrated.tasks[0]!, '2026-11-20')).toBe(false)
+    setCompleted(migrated, item.id, '2026-12-01', true, DAY)
+    setCompleted(migrated, item.id, '2026-12-02', true, '2026-11-28')
+    expect(migrated.tasks[0]).toMatchObject({ inboxCompletedOn: DAY, completedDates: item.completedDates })
+  })
+
+  it('keeps inbox rows, labels, and completion outside dated sync, clear, and rates', () => {
+    const draft = board()
+    const item = task(draft, 'optional', 'Global', '2026-12-04')
+    const tag = saveTag(draft, { name: 'Inbox', color: 'blue', description: '' })!
+    toggleTaskTag(draft, item.id, tag)
+    item.skippedDates = [DAY]
+    expect(rowsFor(draft, 'optional', DAY, [tag])).toEqual([{ kind: 'task', task: item }])
+    expect(barTags(draft, DAY).map(value => value.id)).toContain(tag)
+    expect(unfinishedDays(draft, DAY, DAY)).toEqual([])
+    expect(unfinishedCount(draft, DAY)).toBe(0)
+    syncDay(draft, DAY, '2026-11-28')
+    clearDay(draft, DAY)
+    expect(draft.tasks).toEqual([item])
+    expect(item.extraDates).toEqual([])
+    setCompleted(draft, item.id, '2026-12-04', true, DAY)
+    expect(activity(draft, DAY)).toEqual({ activeDays: 0, current: 0, longest: 0, weakest: null })
+    expect(rateBetween(draft, '2026-11-20', DAY)).toEqual({ done: 0, total: 0, rate: null })
+    expect(tagInsight(draft, DAY)).toEqual({ completed: 1, stalled: [] })
+  })
+
+  it('maps only the moved occurrence completion and preserves run keys', () => {
+    const draft = board()
+    const earlier = '2026-11-25'
+    const later = '2026-11-29'
+    const item = task(draft, 'must', 'Movable', earlier)
+    item.due = DAY
+    const inboxRun = { requestId: 'inbox-id', workspaceId: 'workspace', status: 'starting', startedAt: 5 } as const
+    const datedRun = { requestId: 'day-id', workspaceId: 'workspace', sessionId: 'session', status: 'submitted' } as const
+    item.runs = { inbox: inboxRun, [DAY]: datedRun }
+    setCompleted(draft, item.id, earlier, true)
+    setCompleted(draft, item.id, DAY, true)
+    expect(taskRunKey(item, DAY)).toBe(DAY)
+    expect(getTaskRun(item, DAY)).toBe(datedRun)
+    applyDrop(draft, { kind: 'task', id: item.id }, { kind: 'append', column: 'optional' }, DAY)
+    expect(taskRunKey(item, later)).toBe('inbox')
+    expect(getTaskRun(item, later)).toBe(inboxRun)
+    expect(isTaskCompleted(item, later)).toBe(true)
+    applyDrop(draft, { kind: 'task', id: item.id }, { kind: 'append', column: 'must' }, later)
+    expect(visibleOn(item, later)).toBe(true)
+    expect(item.completedDates).toEqual([earlier, DAY, later])
+    expect(getTaskRun(item, later)).toBeUndefined()
+    expect(getTaskRun(item, DAY)).toBe(datedRun)
+    expect(decodeBoard(draft).tasks[0]!.runs).toEqual(item.runs)
+    expect(() => decodeBoardOperation(JSON.stringify({ name: 'updateTask', args: [item.id, { runs: item.runs }] }))).toThrow()
+    decodeBoardOperation(JSON.stringify({ name: 'updateTask', args: [item.id, { priority: 'P1' }] }))(draft)
+    expect(item.priority).toBe('P1')
+  })
+
   it('prepends new tasks ahead of existing tasks and groups in their column', () => {
     const draft = board()
     const first = task(draft, 'must', '甲')
@@ -258,7 +326,7 @@ describe('board model', () => {
     early.extraDates = ['2026-11-01', '2026-11-20']
     expect(livesOnlyOn(early, '2026-11-20')).toBe(false)
     clearDay(draft, '2026-11-02')
-    const open = task(draft, 'optional', '每天')
+    const open = task(draft, 'must', '每天')
     open.recurrence = 'daily'
     open.due = null
     open.skippedDates = Array.from({ length: 14 }, (_, index) => addDays(DAY, index + 1))
@@ -266,7 +334,7 @@ describe('board model', () => {
     open.skippedDates = [DAY]
     early.skippedDates = [DAY]
     syncDay(draft, '2026-11-20', DAY)
-    expect(early.skippedDates).not.toContain(DAY)
+    expect(early.skippedDates).toContain(DAY)
     const other = task(draft, 'optional', '乙')
     applyDrop(draft, { kind: 'task', id: other.id }, { kind: 'pair', taskId: kept.id })
     const groupId = draft.groups[0]!.id

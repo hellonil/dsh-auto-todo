@@ -21,7 +21,7 @@ export declare const boardActions: {
     clearDay: (draft: Board, date: string) => void;
     renameGroup: (draft: Board, id: string, title: string) => void;
     dissolveGroup: (draft: Board, id: string) => void;
-    applyDrop: (draft: Board, subject: DragSubject, target: DropTarget) => void;
+    applyDrop: (draft: Board, subject: DragSubject, target: DropTarget, date?: string) => void;
     setViewedDate: (draft: Board, date: string) => void;
     setListHeight: (draft: Board, height: number, viewport: number) => void;
     reset: (draft: Board, today: string) => void;

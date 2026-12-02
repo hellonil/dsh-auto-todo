@@ -1,9 +1,13 @@
 /** Native agent tools for the persistent Tasks board. */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
-import { defineTool } from '@deepseek-ai/dsh-tools'
-import { addTask, boardDate, setCompleted, updateTask, visibleOn } from './client/board-model.ts'
+import { hostModule } from './host-dependencies.ts'
+import {
+  addTask, boardDate, inboxCompletionDate, isTaskCompleted, PRIORITIES, setCompleted, taskPriority, updateTask, visibleOn,
+} from './client/board-model.ts'
 import type { Board, Task, TaskDetails, TaskPatch } from './client/board-model.ts'
+
+const { defineTool } = await hostModule<typeof import('@deepseek-ai/dsh-tools')>('@deepseek-ai/dsh-tools')
 
 export interface AgentToolService {
   read(): Promise<Board>
@@ -91,10 +95,12 @@ const string = { type: 'string' } as const
 const text = { ...string, required: true } as const
 const integer = { type: 'integer', required: true } as const
 const boolean = { type: 'boolean', required: true } as const
-const column = { type: 'string', enum: ['must', 'optional'], description: 'must 为必须，optional 为可选。' } as const
+const column = { type: 'string', enum: ['must', 'optional'], description: 'must 为按日期的必须任务，optional 为全局收件箱。' } as const
+const priority = { type: 'string', enum: PRIORITIES, description: 'P1 最高，P4 最低；默认 P3。' } as const
 const recurrence = { type: 'string', enum: ['none', 'daily', 'weekday'] } as const
 const strings = { type: 'array', items: string, required: true } as const
 const date = { ...string, description: '上海本地日历日期 YYYY-MM-DD。' } as const
+const occurrenceDateResult = { oneOf: [date, { type: 'null' }], required: true } as const
 const nullableDate = { oneOf: [date, { type: 'null' }], description: '截止日期，null 表示清除。' } as const
 const nullableTime = { oneOf: [string, { type: 'null' }], description: 'HH:mm，null 表示清除。' } as const
 const detailFields = {
@@ -105,7 +111,7 @@ const detailFields = {
 } as const
 const details = { type: 'object', additionalProperties: false, properties: detailFields } as const
 const patchFields = {
-  title: string, column, start: date, due: nullableDate, time: nullableTime, recurrence,
+  title: string, column, priority, start: date, due: nullableDate, time: nullableTime, recurrence,
   tagIds: { type: 'array', items: string, description: '用现有标签 ID 替换全部标签，空数组清除。' },
   ...detailFields,
   progressEntry: { ...string, description: '追加一条进展，不覆盖既有进展。' },
@@ -118,6 +124,7 @@ function render(_args: unknown, value: unknown): Array<{ type: 'text'; text: str
 
 const taskFields = {
   id: text, title: text, column: { ...column, required: true },
+  priority: { ...priority, required: true },
   start: { ...date, required: true }, due: { ...nullableDate, required: true },
   time: { ...nullableTime, required: true }, recurrence: { ...recurrence, required: true },
   tagIds: strings, version: integer, blocked: boolean,
@@ -129,6 +136,7 @@ const taskDetailSchema = {
     details: { ...details, required: true },
     notes: { type: 'array', items: string, required: true },
     completedDates: strings,
+    inboxCompletedOn: occurrenceDateResult,
     skippedDates: strings,
     extraDates: strings,
     progress: {
@@ -149,7 +157,7 @@ function blocked(task: Task): boolean {
 function summary(task: Task) {
   return {
     id: task.id, title: task.title, column: task.column, start: task.start, due: task.due,
-    time: task.time, recurrence: task.recurrence, tagIds: task.tagIds,
+    time: task.time, recurrence: task.recurrence, tagIds: task.tagIds, priority: taskPriority(task),
     version: versionOf(task), blocked: blocked(task),
   }
 }
@@ -158,6 +166,7 @@ function detail(task: Task) {
   return {
     ...summary(task), details: task.details ?? {}, notes: task.notes.map(note => note.text),
     completedDates: task.completedDates, skippedDates: task.skippedDates, extraDates: task.extraDates,
+    inboxCompletedOn: task.column === 'optional' ? inboxCompletionDate(task) : null,
     progress: task.progress ?? [],
   }
 }
@@ -177,6 +186,7 @@ function makePatch(args: Omit<TaskPatch, 'details'> & TaskDetails): TaskPatch {
   const patch: TaskPatch = {}
   if (args.title !== undefined) patch.title = checkedText(args.title, 'title', 500)
   if (args.column !== undefined) patch.column = args.column
+  if (args.priority !== undefined) patch.priority = args.priority
   if (args.start !== undefined) patch.start = checkDate(args.start, 'start')!
   if (args.due !== undefined) patch.due = args.due === null ? null : checkDate(args.due, 'due')!
   if (args.time !== undefined) {
@@ -203,9 +213,9 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
 
   ctx.tools.register(defineTool({
     name: 'auto_todo_list',
-    description: '按日期查询 Tasks 看板上的待办，每个可见日期返回一条记录。可按栏、标签、完成、阻塞或文字筛选。默认只看上海今天。',
+    description: '查询 Tasks 看板：必须任务按日期返回发生记录，收件箱任务不受日期范围限制且只返回一次。可按栏、优先级、标签、完成、阻塞或文字筛选。',
     parameters: {
-      startDate: date, endDate: date, column,
+      startDate: date, endDate: date, column, priority,
       tag: { ...string, description: '匹配标签 ID 或完整标签名称（不区分大小写）。' },
       completed: { type: 'boolean', description: '筛选该日期的完成状态。' },
       blocked: { type: 'boolean' }, keyword: { ...string, description: '搜索标题、续做字段、备注和进展。' },
@@ -221,7 +231,7 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
             type: 'array', required: true,
             items: {
               type: 'object', additionalProperties: false,
-              properties: { ...taskFields, occurrenceDate: text, completed: boolean,
+              properties: { ...taskFields, occurrenceDate: occurrenceDateResult, completed: boolean,
                 nextStep: string, blockedReason: string },
             },
           },
@@ -244,28 +254,35 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
       const tagIds = new Set(board.tags.filter(item => item.id.toLowerCase() === tag || item.name.toLowerCase() === tag).map(item => item.id))
       const keyword = args.keyword?.trim().toLowerCase()
       const ordered = board.tasks.filter(task => (args.column === undefined || task.column === args.column)
+        && (args.priority === undefined || taskPriority(task) === args.priority)
         && (tag === undefined || task.tagIds.some(id => tagIds.has(id)))
         && (args.blocked === undefined || args.blocked === blocked(task))
         && (!keyword || containsKeyword(task, keyword)))
         .sort((a, b) => a.column.localeCompare(b.column) || a.order - b.order || a.id.localeCompare(b.id))
       const items: Array<ReturnType<typeof summary> & {
-        occurrenceDate: string; completed: boolean; nextStep?: string; blockedReason?: string
+        occurrenceDate: string | null; completed: boolean; nextStep?: string; blockedReason?: string
       }> = []
       let total = 0
+      function appendOccurrence(task: Task, occurrenceDate: string | null): void {
+        const completed = isTaskCompleted(task, occurrenceDate ?? startDate)
+        if (args.completed !== undefined && args.completed !== completed) return
+        if (total >= offset && items.length < limit) {
+          const { nextStep, blockedReason } = task.details ?? {}
+          items.push({ ...summary(task), occurrenceDate, completed,
+            ...(nextStep === undefined ? {} : { nextStep }),
+            ...(blockedReason === undefined ? {} : { blockedReason }) })
+        }
+        total += 1
+      }
+      const dated = ordered.filter(task => task.column === 'must')
       for (let time = first; time <= last; time += DAY) {
         const occurrenceDate = new Date(time).toISOString().slice(0, 10)
-        for (const task of ordered) {
-          if (!visibleOn(task, occurrenceDate)) continue
-          const completed = task.completedDates.includes(occurrenceDate)
-          if (args.completed !== undefined && args.completed !== completed) continue
-          if (total >= offset && items.length < limit) {
-            const { nextStep, blockedReason } = task.details ?? {}
-            items.push({ ...summary(task), occurrenceDate, completed,
-              ...(nextStep === undefined ? {} : { nextStep }),
-              ...(blockedReason === undefined ? {} : { blockedReason }) })
-          }
-          total += 1
+        for (const task of dated) {
+          if (visibleOn(task, occurrenceDate)) appendOccurrence(task, occurrenceDate)
         }
+      }
+      for (const task of ordered) {
+        if (task.column === 'optional') appendOccurrence(task, null)
       }
       return { startDate, endDate, total, offset, limit, items }
     },
@@ -284,7 +301,7 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
 
   ctx.tools.register(defineTool({
     name: 'auto_todo_create',
-    description: '新建 Tasks 看板待办。只提供 title 即可，默认上海今天、可选栏、不重复。需要安全重试时为同一次创建复用 requestId 和原参数。',
+    description: '新建 Tasks 看板待办。只提供 title 即可，默认进入全局收件箱。需要安全重试时为同一次创建复用 requestId 和原参数。',
     parameters: {
       ...patchFields, title: { ...text, description: '任务标题。' },
       requestId: { ...string, description: '可选幂等键，每次独立创建使用新值。' },
@@ -350,13 +367,13 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
 
   ctx.tools.register(defineTool({
     name: 'auto_todo_set_completion',
-    description: '按任务 ID 和显式发生日期设置完成或未完成。只影响该日期的待办。',
+    description: '按任务 ID 设置完成或未完成。必须任务只影响指定日期，收件箱任务全局生效。',
     parameters: {
-      id: taskId, occurrenceDate: { ...date, required: true }, completed: boolean,
+      id: taskId, occurrenceDate: { ...date, description: '必须任务必填，收件箱任务请省略。' }, completed: boolean,
       expectedVersion: { type: 'integer', description: '可选，传入则核对当前任务版本。' },
     },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { id: text, occurrenceDate: text, completed: boolean, version: integer } },
+      schema: { type: 'object', additionalProperties: false, properties: { id: text, occurrenceDate: occurrenceDateResult, completed: boolean, version: integer } },
       render,
     },
     async execute({ id, occurrenceDate, completed, expectedVersion }, exec) {
@@ -366,11 +383,13 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
         authorize(ctx, exec.agent, exec.signal)
         const task = getTask(board, id)
         if (expectedVersion !== undefined) checkVersion(task, expectedVersion)
-        if (!visibleOn(task, occurrenceDate)) throw new Error('AUTO_TODO_OCCURRENCE_NOT_FOUND: 该任务在指定日期不可见。')
-        setCompleted(board, id, occurrenceDate, completed)
+        if (task.column === 'must' && (occurrenceDate === undefined || !visibleOn(task, occurrenceDate))) {
+          throw new Error('AUTO_TODO_OCCURRENCE_NOT_FOUND: 必须任务需要提供任务可见的日期。')
+        }
+        setCompleted(board, id, occurrenceDate ?? boardDate(), completed)
         return task
       })
-      return { id, occurrenceDate, completed, version: versionOf(task) }
+      return { id, occurrenceDate: task.column === 'optional' ? null : occurrenceDate!, completed, version: versionOf(task) }
     },
   }), admission)
 }

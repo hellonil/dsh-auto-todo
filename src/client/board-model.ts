@@ -1,15 +1,26 @@
 /**
  * Task board records and the edits the tasks page commits.
- * A task is visible on a date when that date is inside its range and matches
- * its repeat rule, or when the date was pulled in by sync. Completion is
- * stored per date. Groups are a single level of rows in one column.
+ * Must-do tasks are dated; inbox tasks are always visible and have one shared
+ * completion state. Groups are a single level of rows in one column.
  */
 
-/** Must-do or optional column. */
+/** Must-do or global inbox column (`optional` is the persisted key). */
 export type Column = 'must' | 'optional'
 
 /** Repeat rule stored on a task. */
 export type Recurrence = 'none' | 'daily' | 'weekday'
+
+export const PRIORITIES = ['P1', 'P2', 'P3', 'P4'] as const
+export type Priority = typeof PRIORITIES[number]
+export const DEFAULT_PRIORITY: Priority = 'P3'
+
+export interface TaskRun {
+  requestId: string
+  workspaceId: string
+  sessionId?: string
+  startedAt?: number
+  status: 'starting' | 'submitted' | 'failed' | 'uncertain'
+}
 
 /** Named swatch. Imported boards may store a hex color instead. */
 export type TagColor = 'white' | 'orange' | 'amber' | 'green' | 'cyan' | 'blue' | 'violet' | 'pink' | 'red'
@@ -71,8 +82,13 @@ export interface Task {
   tagIds: string[]
   /** Note cards, in display order. */
   notes: Note[]
-  /** Dates on which the task is checked. */
+  /** Dates on which the must-do occurrences are checked. */
   completedDates: string[]
+  /** Actual completion date of the single inbox occurrence; omitted on legacy tasks. */
+  inboxCompletedOn?: string | null
+  /** Omitted on legacy tasks, which use P3. */
+  priority?: Priority
+  runs?: Record<string, TaskRun>
   /** Dates removed from an otherwise visible span. */
   skippedDates: string[]
   /** Dates added by sync that the range itself does not cover. */
@@ -159,6 +175,7 @@ export type BoardRow =
 /** Fields the editor writes through. */
 export interface TaskPatch {
   column?: Column
+  priority?: Priority
   tagIds?: string[]
   details?: TaskDetails
   progressEntry?: string
@@ -344,12 +361,40 @@ function recurrenceAllows(recurrence: Recurrence, iso: string): boolean {
  * @returns true when that date still shows the task.
  */
 export function visibleOn(task: Task, iso: string): boolean {
+  return task.column === 'optional' || onSchedule(task, iso)
+}
+
+function onSchedule(task: Task, iso: string): boolean {
   if (task.skippedDates.includes(iso)) return false
   if (task.extraDates.includes(iso)) return true
   if (iso < task.start) return false
   if (task.due !== null && iso > task.due) return false
   if (task.due === null && task.recurrence === 'none' && iso !== task.start) return false
   return recurrenceAllows(task.recurrence, iso)
+}
+
+/** The assigned priority, including legacy tasks without an explicit value. */
+export function taskPriority(task: Task): Priority {
+  return task.priority ?? DEFAULT_PRIORITY
+}
+
+/** The intentionally separate, once-per-task inbox completion date. */
+export function inboxCompletionDate(task: Task): string | null {
+  if (task.inboxCompletedOn !== undefined) return task.inboxCompletedOn
+  return task.completedDates.reduce<string | null>((latest, date) =>
+    onSchedule(task, date) && (latest === null || date > latest) ? date : latest, null)
+}
+
+export function isTaskCompleted(task: Task, date: string): boolean {
+  return task.column === 'optional' ? inboxCompletionDate(task) !== null : task.completedDates.includes(date)
+}
+
+export function taskRunKey(task: Task, date: string): string {
+  return task.column === 'optional' ? 'inbox' : date
+}
+
+export function getTaskRun(task: Task, date: string): TaskRun | undefined {
+  return task.runs?.[taskRunKey(task, date)]
 }
 
 /**
@@ -359,7 +404,7 @@ export function visibleOn(task: Task, iso: string): boolean {
  * @returns true when no other date still shows the task.
  */
 export function livesOnlyOn(task: Task, iso: string): boolean {
-  if (!visibleOn(task, iso)) return false
+  if (task.column === 'optional' || !visibleOn(task, iso)) return false
   const extras = task.extraDates.filter(date => date !== iso)
   const start = extras.reduce((min, date) => date < min ? date : min, task.start)
   const due = task.due ?? task.start
@@ -469,6 +514,8 @@ export function addTask(
     tagIds: [...tagIds],
     notes: [],
     completedDates: [],
+    ...(column === 'optional' ? { inboxCompletedOn: null } : {}),
+    priority: DEFAULT_PRIORITY,
     skippedDates: [],
     extraDates: [],
     order: 0,
@@ -481,19 +528,41 @@ export function addTask(
 }
 
 /**
- * Check or uncheck a task on one date.
+ * Check or uncheck one must-do occurrence, or the shared inbox task.
  * @param board - board draft.
  * @param id - task id.
  * @param date - date being toggled.
  * @param done - checked state to store.
+ * @param today - actual Shanghai date for inbox completions.
  * @returns nothing.
  */
-export function setCompleted(board: Board, id: string, date: string, done: boolean): void {
+export function setCompleted(board: Board, id: string, date: string, done: boolean, today = boardDate()): void {
   const task = board.tasks.find(item => item.id === id)
   if (task === undefined || !visibleOn(task, date)) return
+  if (task.column === 'optional') {
+    task.inboxCompletedOn = done ? inboxCompletionDate(task) ?? today : null
+  } else {
+    setDatedCompletion(task, date, done)
+  }
+}
+
+function setDatedCompletion(task: Task, date: string, done: boolean): void {
   const has = task.completedDates.includes(date)
   if (done && !has) task.completedDates.push(date)
   if (!done && has) task.completedDates = task.completedDates.filter(item => item !== date)
+}
+
+function changeColumn(task: Task, column: Column, date: string): void {
+  if (task.column === column) return
+  if (column === 'optional') {
+    task.inboxCompletedOn = onSchedule(task, date) && isTaskCompleted(task, date) ? date : null
+    task.column = column
+  } else {
+    const completed = isTaskCompleted(task, date)
+    task.column = column
+    if (!visibleOn(task, date)) includeOnDay(task, date)
+    setDatedCompletion(task, date, completed)
+  }
 }
 
 /**
@@ -505,7 +574,7 @@ export function setCompleted(board: Board, id: string, date: string, done: boole
  */
 export function updateTask(
   board: Board, id: string, patch: TaskPatch,
-  progress: { source: TaskProgress['source']; now: number } = { source: 'human', now: Date.now() },
+  progress: { source: TaskProgress['source']; now: number; date?: string } = { source: 'human', now: Date.now() },
 ): void {
   const task = board.tasks.find(item => item.id === id)
   if (task === undefined) return
@@ -520,8 +589,9 @@ export function updateTask(
   if (patch.due !== undefined) task.due = patch.due
   if (patch.time !== undefined) task.time = patch.time === '' ? null : patch.time
   if (patch.recurrence !== undefined) task.recurrence = patch.recurrence
+  if (patch.priority !== undefined) task.priority = patch.priority
   if (patch.column !== undefined && patch.column !== task.column) {
-    applyDrop(board, { kind: 'task', id }, { kind: 'insert', column: patch.column, index: 0 })
+    applyDrop(board, { kind: 'task', id }, { kind: 'insert', column: patch.column, index: 0 }, progress.date ?? boardDate(progress.now))
   }
   if (patch.tagIds !== undefined) {
     const existing = new Set(board.tags.map(tag => tag.id))
@@ -694,9 +764,9 @@ export function setInspirationStatus(board: Board, id: string, status: Inspirati
   if (item !== undefined) item.status = status
 }
 
-function placeTop(board: Board, task: Task, column: Column, index: number): void {
+function placeTop(board: Board, task: Task, column: Column, index: number, date: string): void {
   const previous = detach(task)
-  task.column = column
+  changeColumn(task, column, date)
   const rows = topLevel(board, column).filter(row => row.kind !== 'task' || row.task.id !== task.id)
   const at = Math.max(0, Math.min(index, rows.length))
   rows.splice(at, 0, { kind: 'task', order: 0, task })
@@ -731,7 +801,7 @@ export function addTaskTags(board: Board, id: string, tagIds: readonly string[])
 export function syncDay(board: Board, source: string, target: string): void {
   if (source === target) return
   for (const task of board.tasks) {
-    if (!visibleOn(task, source) || task.completedDates.includes(source)) continue
+    if (task.column !== 'must' || !visibleOn(task, source) || isTaskCompleted(task, source)) continue
     includeOnDay(task, target)
   }
 }
@@ -744,7 +814,7 @@ export function syncDay(board: Board, source: string, target: string): void {
  */
 export function clearDay(board: Board, date: string): void {
   for (const task of [...board.tasks]) {
-    if (!visibleOn(task, date)) continue
+    if (task.column !== 'must' || !visibleOn(task, date)) continue
     if (livesOnlyOn(task, date)) deleteTask(board, task.id)
     else excludeOnDay(task, date)
   }
@@ -793,7 +863,7 @@ export function dissolveGroup(board: Board, id: string): void {
  * @param target - drop target. Group frames only move among top-level slots.
  * @returns nothing.
  */
-export function applyDrop(board: Board, subject: DragSubject, target: DropTarget): void {
+export function applyDrop(board: Board, subject: DragSubject, target: DropTarget, date = board.viewedDate): void {
   if (subject.kind === 'group') {
     if (target.kind !== 'insert' && target.kind !== 'append') return
     const group = board.groups.find(item => item.id === subject.id)
@@ -801,7 +871,7 @@ export function applyDrop(board: Board, subject: DragSubject, target: DropTarget
     const source = group.column
     group.column = target.column
     for (const task of board.tasks) {
-      if (task.groupId === group.id) task.column = target.column
+      if (task.groupId === group.id) changeColumn(task, target.column, date)
     }
     const rows = topLevel(board, target.column).filter(row => row.kind !== 'group' || row.group.id !== group.id)
     const index = target.kind === 'append' ? rows.length : Math.max(0, Math.min(target.index, rows.length))
@@ -813,22 +883,22 @@ export function applyDrop(board: Board, subject: DragSubject, target: DropTarget
   const task = board.tasks.find(item => item.id === subject.id)
   if (task === undefined) return
   if (target.kind === 'pair') {
-    pair(board, task, target.taskId)
+    pair(board, task, target.taskId, date)
     return
   }
   if (target.kind === 'join') {
-    join(board, task, target.groupId)
+    join(board, task, target.groupId, date)
     return
   }
   if (target.kind === 'child') {
-    insertChild(board, task, target.groupId, target.index)
+    insertChild(board, task, target.groupId, target.index, date)
     return
   }
   const index = target.kind === 'append' ? 10_000 : target.index
-  placeTop(board, task, target.column, index)
+  placeTop(board, task, target.column, index, date)
 }
 
-function pair(board: Board, dragged: Task, targetId: string): void {
+function pair(board: Board, dragged: Task, targetId: string, date: string): void {
   const target = board.tasks.find(item => item.id === targetId)
   if (target === undefined || target.id === dragged.id || target.groupId !== null) return
   const source = detach(dragged)
@@ -845,7 +915,7 @@ function pair(board: Board, dragged: Task, targetId: string): void {
     : [target, dragged]
   ordered.forEach((item, index) => {
     item.groupId = group.id
-    item.column = column
+    changeColumn(item, column, date)
     item.order = index
   })
   reindex(board, column)
@@ -853,18 +923,18 @@ function pair(board: Board, dragged: Task, targetId: string): void {
   unwrap(board)
 }
 
-function join(board: Board, task: Task, groupId: string): void {
+function join(board: Board, task: Task, groupId: string, date: string): void {
   const group = board.groups.find(item => item.id === groupId)
   if (group === undefined) return
-  insertChild(board, task, groupId, childrenOf(board, groupId).filter(item => item.id !== task.id).length)
+  insertChild(board, task, groupId, childrenOf(board, groupId).filter(item => item.id !== task.id).length, date)
 }
 
-function insertChild(board: Board, task: Task, groupId: string, index: number): void {
+function insertChild(board: Board, task: Task, groupId: string, index: number, date: string): void {
   const group = board.groups.find(item => item.id === groupId)
   if (group === undefined) return
   const source = detach(task)
   task.groupId = group.id
-  task.column = group.column
+  changeColumn(task, group.column, date)
   const siblings = childrenOf(board, group.id).filter(item => item.id !== task.id)
   const at = Math.max(0, Math.min(index, siblings.length))
   siblings.splice(at, 0, task)
@@ -971,7 +1041,7 @@ export function barTags(board: Board, date: string): Tag[] {
  * @returns the unfinished count.
  */
 export function unfinishedCount(board: Board, date: string): number {
-  return board.tasks.filter(task => visibleOn(task, date) && !task.completedDates.includes(date)).length
+  return board.tasks.filter(task => task.column === 'must' && visibleOn(task, date) && !isTaskCompleted(task, date)).length
 }
 
 /**
@@ -985,7 +1055,7 @@ export function unfinishedDays(board: Board, viewed: string, today: string): Arr
   const first = earliestDate(board)
   if (first === null) return []
   let last = today
-  for (const task of board.tasks) if (task.due !== null && task.due > last) last = task.due
+  for (const task of board.tasks) if (task.column === 'must' && task.due !== null && task.due > last) last = task.due
   const days: Array<{ date: string; count: number }> = []
   for (let date = first; date <= last; date = addDays(date, 1)) {
     if (date === viewed) continue
@@ -998,6 +1068,7 @@ export function unfinishedDays(board: Board, viewed: string, today: string): Arr
 function earliestDate(board: Board): string | null {
   let first: string | null = null
   for (const task of board.tasks) {
+    if (task.column !== 'must') continue
     const candidate = task.extraDates.reduce((min, date) => date < min ? date : min, task.start)
     if (first === null || candidate < first) first = candidate
   }
@@ -1012,7 +1083,7 @@ function earliestDate(board: Board): string | null {
  */
 export function mustOn(board: Board, date: string): { done: number; total: number } {
   const tasks = board.tasks.filter(task => task.column === 'must' && visibleOn(task, date))
-  return { done: tasks.filter(task => task.completedDates.includes(date)).length, total: tasks.length }
+  return { done: tasks.filter(task => isTaskCompleted(task, date)).length, total: tasks.length }
 }
 
 /**

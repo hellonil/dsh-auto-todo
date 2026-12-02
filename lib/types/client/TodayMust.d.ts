@@ -1,6 +1,7 @@
 import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots';
 import { type Board } from './board-model.ts';
 import type { BoardActions } from './board-store.ts';
+import type { ExecutionActions } from './execution-actions.ts';
 import type { TaskActions, TaskActivity } from './task-actions.ts';
 /**
  * Label the tab with the daily task icon.
@@ -13,6 +14,7 @@ export interface TodayMustInjected {
     now: () => number;
     actions: Pick<BoardActions, 'setCompleted'>;
     tasks: Pick<TaskActions, 'addTask'>;
+    execution?: ExecutionActions | undefined;
     hooks: {
         board: HostObservable<Board>;
         activity: HostObservable<TaskActivity>;
@@ -23,4 +25,4 @@ export interface TodayMustInjected {
  * @param props - shared board, clock and localized text.
  * @returns the right-sidebar tab body.
  */
-export declare function TodayMust({ useBoard, useActivity, now, actions, tasks: taskActions, t }: InjectFace<TodayMustInjected> & PropsLocale<'autoTodo'>): import("react").JSX.Element | null;
+export declare function TodayMust({ useBoard, useActivity, now, actions, tasks: taskActions, execution, t }: InjectFace<TodayMustInjected> & PropsLocale<'autoTodo'>): import("react").JSX.Element | null;

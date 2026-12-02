@@ -11,7 +11,7 @@ import {
 import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   addDays, barTags, columnNotice, copyBody, edgeIndex,
-  isBoard, boardDate, passedDragThreshold, pointerBand, rowsFor,
+  getTaskRun, isBoard, isTaskCompleted, boardDate, passedDragThreshold, pointerBand, PRIORITIES, rowsFor, taskPriority,
   unfinishedDays, weekdayIndex, weekStart,
   type Board, type Column, type DragSubject, type DropTarget, type Task,
 } from './board-model.ts'
@@ -21,6 +21,7 @@ import {
 } from './board-stats.ts'
 import type { BoardActions } from './board-store.ts'
 import type { ModelActions } from './model-actions.ts'
+import type { ExecutionActions } from './execution-actions.ts'
 import type { TaskActions, TaskActivity } from './task-actions.ts'
 import { ModelSettings } from './ModelSettings.tsx'
 import { EditTag, type TagDraft } from './EditTag.tsx'
@@ -34,6 +35,7 @@ export interface AutoTodoInjected {
   actions: BoardActions
   model: ModelActions
   tasks: TaskActions
+  execution?: ExecutionActions | undefined
   hooks: { board: HostObservable<Board>; activity: HostObservable<TaskActivity> }
 }
 
@@ -58,7 +60,7 @@ function dayText(iso: string, t: Translate): string {
  * @param props - board store, clock, and copy.
  * @returns the tasks or stats page.
  */
-export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now, t }: AutoTodoPageProps) {
+export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, execution, now, t }: AutoTodoPageProps) {
   const stored = useBoard(state => state)
   const board = isBoard(stored) ? stored : null
   const [page, setPage] = useState<PageId>('tasks')
@@ -76,6 +78,8 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
   const syncSourceValue = useId()
   const syncSourceButton = useRef<HTMLButtonElement>(null)
   const [clearOpen, setClearOpen] = useState(false)
+  const [inboxOpen, setInboxOpen] = useState(false)
+  const inboxId = useId()
   const [settingsPage, setSettingsPage] = useState<'model' | 'tags'>('model')
   const [tagDraft, setTagDraft] = useState<TagDraft | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -136,10 +140,11 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
     setDrafts(state => ({ ...state, [column]: '' }))
   }
 
-  function targetAt(x: number, y: number, subject: DragSubject): DropTarget | null {
+  function targetAt(x: number, y: number, subject: DragSubject, allowGrouping = true): DropTarget | null {
     const root = pageRef.current
     const current = boardRef.current
     if (root === null || current === null) return null
+    const sourceColumn = (subject.kind === 'task' ? current.tasks : current.groups).find(item => item.id === subject.id)?.column
     const rows = [...root.querySelectorAll<HTMLElement>('[data-row]')].reverse()
     for (const row of rows) {
       const rowId = row.dataset.id
@@ -149,6 +154,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
       if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue
       const band = pointerBand(y - rect.top, rect.height)
       const column: Column = row.dataset.column === 'optional' ? 'optional' : 'must'
+      if (!allowGrouping && sourceColumn !== column) return { kind: 'append', column }
       const ids = rowsFor(current, column, current.viewedDate, filterRef.current)
         .map(item => item.kind === 'group' ? item.group.id : item.task.id)
       if (row.dataset.kind === 'group') {
@@ -172,7 +178,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
       const edge = band === 'before' ? 'before' : 'after'
       return { kind: 'insert', column, index: edgeIndex(ids, subject.id, rowId, edge) }
     }
-    for (const body of root.querySelectorAll<HTMLElement>('[data-column-body]')) {
+    for (const body of root.querySelectorAll<HTMLElement>('[data-column-drop]')) {
       const rect = body.getBoundingClientRect()
       if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
         const column: Column = body.dataset.column === 'optional' ? 'optional' : 'must'
@@ -227,10 +233,13 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
         if (subject.kind === 'task') setEditing(subject.id)
         return
       }
-      if (landed?.kind === 'pair' || landed?.kind === 'join') actions.applyDrop(subject, landed)
-      else {
-        const immediate = targetAt(ev.clientX, ev.clientY, subject)
-        if (immediate && immediate.kind !== 'pair' && immediate.kind !== 'join') actions.applyDrop(subject, immediate)
+      const immediate = targetAt(ev.clientX, ev.clientY, subject)
+      if (landed && (landed.kind === 'pair' || landed.kind === 'join') && JSON.stringify(landed) === JSON.stringify(immediate)) {
+        actions.applyDrop(subject, landed, boardRef.current?.viewedDate)
+      } else {
+        const drop = immediate?.kind === 'pair' || immediate?.kind === 'join'
+          ? targetAt(ev.clientX, ev.clientY, subject, false) : immediate
+        if (drop && drop.kind !== 'pair' && drop.kind !== 'join') actions.applyDrop(subject, drop, boardRef.current?.viewedDate)
       }
     }
     window.addEventListener('pointermove', move)
@@ -255,6 +264,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
   }
 
   const menuTask = menu?.subject.kind === 'task' ? board.tasks.find(task => task.id === menu.subject.id) : undefined
+  const menuSessionId = menuTask === undefined ? undefined : getTaskRun(menuTask, board.viewedDate)?.sessionId
   const busy = menuTask !== undefined && activityState[menuTask.id] === 'classifying'
   const syncDays = syncOpen ? unfinishedDays(board, board.viewedDate, today).toReversed() : []
   const syncSource = syncDays.find(day => day.date === syncDate) ?? syncDays[0]
@@ -306,10 +316,11 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
         <header className="dsh-auto-todo-header">
           <nav className="dsh-auto-todo-switcher" aria-label={t('panel')}>
             {(['tasks', 'stats', 'settings'] as const).map(id => (
-              <button key={id} type="button" className={page === id ? 'dsh-auto-todo-switchOn' : 'dsh-auto-todo-switchBtn'} aria-current={page === id ? 'page' : undefined}
+              <Button key={id} type="button" size="sm" variant="ghost" className="dsh-auto-todo-switchBtn"
+                aria-current={page === id ? 'page' : undefined}
                 onClick={() => { setPage(id); setTooltip(null) }}>
                 {t(`nav.${id}`)}
-              </button>
+              </Button>
             ))}
           </nav>
           {page === 'tasks' && (
@@ -323,34 +334,47 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                 setSyncDatesOpen(false)
                 setSyncOpen(true)
               }}><SyncMark /></button>
-              <button type="button" className={`dsh-auto-todo-iconBtn dsh-auto-todo-iconDanger`} aria-label={t('header.clear')} onClick={() => { setClearOpen(true) }}><TrashMark /></button>
             </div>
           )}
         </header>
         {page === 'tasks' && (
           <>
-            <section className="dsh-auto-todo-board" style={{ height: board.listHeight }}>
+            <section className="dsh-auto-todo-board">
               {(['must', 'optional'] as const).map((column) => {
                 const rows = rowsFor(board, column, board.viewedDate, filter)
                 const notice = columnNotice(board, column, board.viewedDate, filter)
                 const rate = columnRate(board, board.viewedDate, column)
                 return (
-                  <div key={column} className="dsh-auto-todo-column">
+                  <section key={column} className="dsh-auto-todo-column" data-column-drop data-column={column}
+                    aria-label={t(column === 'must' ? 'column.must' : 'column.optional')}
+                    data-drop-active={preview?.kind === 'append' && preview.column === column ? 'true' : undefined}>
                     <div className="dsh-auto-todo-columnHead">
-                      <span>{t(column === 'must' ? 'column.must' : 'column.optional')}</span>
-                      {column === 'must' && <Ring rate={rate} label={rate === null ? t('column.progressEmpty') : t('column.progress', { percent: percentOf(rate) })} />}
+                      {column === 'must' ? <>
+                        <span>{t('column.must')}</span>
+                        <Ring rate={rate} label={rate === null ? t('column.progressEmpty') : t('column.progress', { percent: percentOf(rate) })} />
+                        <button type="button" className="dsh-auto-todo-iconBtn dsh-auto-todo-iconDanger" aria-label={t('header.clear')}
+                          onClick={() => { setClearOpen(true) }}><TrashMark /></button>
+                      </> : (
+                        <button type="button" className="dsh-auto-todo-inboxToggle" aria-controls={inboxId} aria-expanded={inboxOpen}
+                          onClick={() => { setInboxOpen(open => !open) }}>
+                          <span>{t('column.optional')}</span><IconChevronDownOutlineRegular size={16} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
+                    <div className="dsh-auto-todo-columnContent" id={column === 'optional' ? inboxId : undefined}
+                      hidden={column === 'optional' && !inboxOpen}>
+                    {(column === 'must' || inboxOpen) && <>
                     <TaskInput label={t(column === 'must' ? 'add.must' : 'add.optional')} value={drafts[column]}
                       onChange={(value) => { setDrafts(state => ({ ...state, [column]: value })) }}
                       onSubmit={(title) => { add(column, title) }} />
-                    <div className="dsh-auto-todo-list" data-column-body data-column={column}>
+                    <div className="dsh-auto-todo-list" data-column-body data-column={column} style={{ maxHeight: board.listHeight }}>
                       {notice !== null && <p className="dsh-auto-todo-empty">{t(notice === 'empty' ? 'empty.column' : 'empty.filtered')}</p>}
                       {rows.map((row, index) => {
                         const line = preview?.kind === 'insert' && preview.column === column && preview.index === index
                           ? <div key={`line-${column}-${index}`} className="dsh-auto-todo-insert" /> : null
                         if (row.kind === 'task') {
                           return [line, <TaskRow key={row.task.id} task={row.task} tags={board.tags}
-                            date={board.viewedDate} t={t}
+                            date={board.viewedDate} t={t} execution={execution}
                             activity={activityState[row.task.id]}
                             copied={copied === row.task.id} collapsed={dragging?.id === row.task.id && (preview?.kind === 'pair' || preview?.kind === 'join')}
                             paired={preview?.kind === 'pair' && preview.taskId === row.task.id ? board.tasks.find(item => item.id === dragging?.id)?.title : undefined}
@@ -361,7 +385,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                               actions.setCompleted(
                                 row.task.id,
                                 board.viewedDate,
-                                !row.task.completedDates.includes(board.viewedDate),
+                                !isTaskCompleted(row.task, board.viewedDate),
                               )
                             }}
                             onCopy={() => { void copyTask(row.task) }} />]
@@ -373,7 +397,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                           tasks={row.tasks}
                           column={column}
                           renaming={renaming === row.group.id} draft={renameDraft} t={t} board={board}
-                          activityState={activityState} copied={copied} dragging={dragging} preview={preview}
+                          activityState={activityState} copied={copied} dragging={dragging} preview={preview} execution={execution}
                           onRenameDraft={setRenameDraft}
                           onStartRename={() => { setRenaming(row.group.id); setRenameDraft(row.group.title) }}
                           onCommitRename={() => { actions.renameGroup(row.group.id, renameDraft); setRenaming(null) }}
@@ -382,7 +406,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                           onToggle={(id) => {
                             const task = row.tasks.find(item => item.id === id)
                             if (task === undefined) return
-                            actions.setCompleted(id, board.viewedDate, !task.completedDates.includes(board.viewedDate))
+                            actions.setCompleted(id, board.viewedDate, !isTaskCompleted(task, board.viewedDate))
                           }}
                           onCopy={(id) => {
                             const task = board.tasks.find(item => item.id === id)
@@ -391,7 +415,9 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                       })}
                       {preview?.kind === 'insert' && preview.column === column && preview.index === rows.length && <div className="dsh-auto-todo-insert" />}
                     </div>
-                  </div>
+                    </>}
+                    </div>
+                  </section>
                 )
               })}
               <div className="dsh-auto-todo-resize" data-resize role="separator" aria-orientation="horizontal" aria-label={t('nav.tasks')}
@@ -561,9 +587,9 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
             <Button variant="primary" onClick={() => { setEditing(null) }}>{t('edit.close')}</Button>
           </>}>
           <label className="dsh-auto-todo-fieldLabel">{t('edit.name')}
-            <Input key={dialogTask.id} defaultValue={dialogTask.title} onBlur={(event) => {
+            <Input key={dialogTask.id} data-modal-autofocus defaultValue={dialogTask.title} onBlur={(event) => {
               const title = event.target.value.trim() || dialogTask.title
-              actions.updateTask(dialogTask.id, { title })
+              if (title !== dialogTask.title) actions.updateTask(dialogTask.id, { title })
               event.target.value = title
             }} />
           </label>
@@ -571,7 +597,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
             <label className="dsh-auto-todo-fieldLabel">{t('edit.start')}<Input type="date" value={dialogTask.start} onChange={(event) => { actions.updateTask(dialogTask.id, { start: event.target.value }) }} /></label>
             <div className="dsh-auto-todo-dueField">
               <label className="dsh-auto-todo-fieldLabel">{t('edit.due')}<Input type="date" value={dialogTask.due ?? ''} onChange={(event) => { actions.updateTask(dialogTask.id, { due: event.target.value || null }) }} /></label>
-              {dialogTask.due !== null && <Button size="sm" onClick={() => { actions.updateTask(dialogTask.id, { due: null }) }}>{t('edit.clearDue')}</Button>}
+              {dialogTask.due !== null && <Button size="sm" className="dsh-auto-todo-clearDue" onClick={() => { actions.updateTask(dialogTask.id, { due: null }) }}>{t('edit.clearDue')}</Button>}
             </div>
             <label className="dsh-auto-todo-fieldLabel">{t('edit.time')}<Input type="time" value={dialogTask.time ?? ''} onChange={(event) => { actions.updateTask(dialogTask.id, { time: event.target.value }) }} /></label>
             <label className="dsh-auto-todo-fieldLabel">{t('edit.recurrence')}
@@ -584,22 +610,33 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
                 <option value="weekday">{t('edit.recurrenceWeekday')}</option>
               </select>
             </label>
+            <label className="dsh-auto-todo-fieldLabel">{t('edit.priority')}
+              <select className="dsh-auto-todo-field" value={taskPriority(dialogTask)} onChange={(event) => {
+                const priority = PRIORITIES.find(value => value === event.target.value)
+                if (priority !== undefined) actions.updateTask(dialogTask.id, { priority })
+              }}>
+                {PRIORITIES.map(priority => <option key={priority} value={priority}>{priority}</option>)}
+              </select>
+            </label>
           </div>
-          <section className="dsh-auto-todo-dialogSection">
-            <h3>{t('tags.settings')}</h3>
-            <div>
+          <details key={`tags-${dialogTask.id}`} className="dsh-auto-todo-editorTags">
+            <summary>
+              <span>{t('tags.settings')}</span>
+              <span className="dsh-auto-todo-editorTagCount">{dialogTask.tagIds.length}</span>
+            </summary>
+            <div className="dsh-auto-todo-editorTagList">
               {board.tags.length === 0 && <p>{t('edit.tagsEmpty')}</p>}
               {board.tags.map((tag) => {
                 const paint = tagPaint(tag.color)
                 const on = dialogTask.tagIds.includes(tag.id)
                 return (
-                  <button key={tag.id} type="button" className={`${on ? 'dsh-auto-todo-tagOn' : 'dsh-auto-todo-tag'} ${paint.className}`} style={paint.style} aria-pressed={on}
+                  <button key={tag.id} type="button" className={`dsh-auto-todo-tag ${paint.className}`} style={paint.style} aria-pressed={on}
                     onClick={() => { actions.toggleTaskTag(dialogTask.id, tag.id) }}>{tag.name}</button>
                 )
               })}
             </div>
-          </section>
-          <section className="dsh-auto-todo-dialogSection">
+          </details>
+          <section className="dsh-auto-todo-dialogSection dsh-auto-todo-taskSection">
             <h3>{t('edit.notes')}</h3>
             {dialogTask.notes.length === 0 && <p>{t('edit.notesEmpty')}</p>}
             {dialogTask.notes.map((note) => {
@@ -694,6 +731,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
             ? [{ id: 'dissolve', label: t('menu.dissolve') }]
             : [
               { id: 'edit', label: t('menu.edit') },
+              ...(execution !== undefined && menuSessionId !== undefined ? [{ id: 'open-session', label: t('run.open') }] : []),
               { id: 'classify', label: t('menu.classify'), disabled: menuTask === undefined || busy },
             ]}
           onSelect={(id) => {
@@ -701,7 +739,8 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now
             setMenu(null)
             if (subject.kind === 'group') actions.dissolveGroup(subject.id)
             else if (id === 'edit') setEditing(subject.id)
-            else if (menuTask !== undefined) void tasks.classifyTask(menuTask.id)
+            else if (id === 'open-session' && menuSessionId !== undefined) void execution?.open(menuSessionId)
+            else if (id === 'classify' && menuTask !== undefined) void tasks.classifyTask(menuTask.id)
           }} />
       )}
     </div>
@@ -729,6 +768,7 @@ function GroupRow(props: {
   t: Translate
   board: Board
   activityState: TaskActivity
+  execution?: ExecutionActions | undefined
   copied: string | null
   dragging: DragSubject | null
   preview: DropTarget | null
@@ -760,7 +800,7 @@ function GroupRow(props: {
       )}
       {props.tasks.map(task => (
         <TaskRow key={task.id} task={task} tags={props.board.tags} date={props.board.viewedDate} t={props.t} child
-          activity={props.activityState[task.id]} copied={props.copied === task.id}
+          activity={props.activityState[task.id]} copied={props.copied === task.id} execution={props.execution}
           collapsed={props.dragging?.id === task.id && (props.preview?.kind === 'pair' || props.preview?.kind === 'join')}
           paired={undefined}
           onPointerDown={(event) => { event.stopPropagation(); props.onPointerDown(event, { kind: 'task', id: task.id }) }}

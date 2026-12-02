@@ -6,6 +6,7 @@ import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-c
 import { type Board } from './board-model.ts';
 import type { BoardActions } from './board-store.ts';
 import type { ModelActions } from './model-actions.ts';
+import type { ExecutionActions } from './execution-actions.ts';
 import type { TaskActions, TaskActivity } from './task-actions.ts';
 /** Services injected into the daily task board. */
 export interface AutoTodoInjected {
@@ -14,6 +15,7 @@ export interface AutoTodoInjected {
     actions: BoardActions;
     model: ModelActions;
     tasks: TaskActions;
+    execution?: ExecutionActions | undefined;
     hooks: {
         board: HostObservable<Board>;
         activity: HostObservable<TaskActivity>;
@@ -28,4 +30,4 @@ export type Translate = AutoTodoPageProps['t'];
  * @param props - board store, clock, and copy.
  * @returns the tasks or stats page.
  */
-export declare function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, now, t }: AutoTodoPageProps): import("react").JSX.Element;
+export declare function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, execution, now, t }: AutoTodoPageProps): import("react").JSX.Element;

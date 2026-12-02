@@ -13,10 +13,11 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { AutoTodoIcon } from './AutoTodoIcon.tsx'
 import { TodayMustTitle } from './TodayMust.tsx'
 import { WorkspaceMain, WorkspaceSidebar } from './WorkspacePanels.tsx'
-import type { ModelActions } from './model-actions.ts'
+import { loadDshModels, type ModelActions } from './model-actions.ts'
 import { captureBoardImport } from './board-seed.ts'
 import { createWorkspaceBoard } from './workspace-board.ts'
 import { createTaskActions } from './task-actions.ts'
+import { createExecutionActions } from './execution-actions.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
 import boardCss from './AutoTodoPage.css?inline'
 
@@ -56,9 +57,34 @@ export function mountBoard(ctx: Context): void {
     boardApply: operation => read(api.boardApply(operation)),
   }, importSource)
   const { store, status, retry: retrySync } = workspace
+  type WorkspaceSource = Parameters<typeof createExecutionActions>[0]['workspaceList']
+  type SessionId = Parameters<typeof ctx.remote.session.state>[0]['sessionId']
+  const workspaceService: { list: WorkspaceSource } | undefined = ctx.get('workspaces')
+  const navigation: { openSession(sessionId: SessionId): void } | undefined = ctx.get('uiWorkspace')
+  const execution = createExecutionActions({
+    workspaceList: workspaceService?.list,
+    async start(input) {
+      try { return JSON.parse(await read(api.boardApply(JSON.stringify({ name: 'startTaskRun', request: JSON.stringify(input) })))) }
+      finally { void retrySync() }
+    },
+    observe: (sessionId, signal) => ctx.remote.session.observeState?.({ sessionId: sessionId as SessionId }, signal),
+    readState: (sessionId, signal) => read(ctx.remote.session.state({ sessionId: sessionId as SessionId }, signal)),
+    open(sessionId) {
+      if (!navigation) throw new Error('Workspace navigation is unavailable')
+      navigation.openSession(sessionId as SessionId)
+    },
+  })
+  ctx.effect(() => execution.dispose, 'auto-todo: task session status')
   ctx.effect(() => workspace.dispose, 'auto-todo: workspace sync')
   const model: ModelActions = {
     settings: () => read(api.settings()),
+    dshModels: () => loadDshModels(
+      async () => {
+        const catalog = await read(ctx.remote.session.modelCatalog())
+        return { ...catalog, groups: catalog.groups.map(group => ({ ...group, models: [...group.models] })) }
+      },
+      async () => read(api.dshModels()),
+    ),
     save: request => read(api.save(request)),
     models: (request, signal) => read(api.models(request, signal)),
     classify: (task, signal) => read(api.classify(task, signal)),
@@ -74,7 +100,7 @@ export function mountBoard(ctx: Context): void {
     name: 'main',
     key: PANEL_ID,
     locale: NS,
-    inject: () => ({ actions: store.actions, now, model, tasks, hooks, activate: activateMain, retrySync }),
+    inject: () => ({ actions: store.actions, now, model, tasks, execution, hooks, activate: activateMain, retrySync }),
   }, WorkspaceMain))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
@@ -92,7 +118,7 @@ export function mountBoard(ctx: Context): void {
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: id, locale: NS,
     inject: () => ({
-      now, actions: { setCompleted: store.actions.setCompleted }, tasks, hooks, activate: activateSidebar, retrySync,
+      now, actions: { setCompleted: store.actions.setCompleted }, tasks, execution, hooks, activate: activateSidebar, retrySync,
     }),
   }, WorkspaceSidebar))
   ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({

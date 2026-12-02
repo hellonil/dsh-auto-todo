@@ -49,10 +49,6 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
   cursor: default;
 }
 
-.dsh-auto-todo-narrow .dsh-auto-todo-board {
-  flex-direction: column;
-}
-
 .dsh-auto-todo-narrow .dsh-auto-todo-insights {
   grid-template-columns: 1fr;
 }
@@ -63,40 +59,30 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
   gap: 4px;
 }
 
-.dsh-auto-todo-switchBtn,
-.dsh-auto-todo-switchOn {
-  height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-family: "Songti SC", "STSong", Georgia, serif;
-  font-size: 16px;
-  line-height: 22px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-}
-
-.dsh-auto-todo-switchOn {
-  color: var(--ink);
-}
-
-.dsh-auto-todo-switchBtn:hover {
+.dsh-auto-todo-switchBtn[aria-current="page"] {
   background: var(--well);
   color: var(--ink);
-}
-
-.dsh-auto-todo-switchBtn:active,
-.dsh-auto-todo-switchOn:active {
-  background: var(--card-2);
+  font-weight: 600;
 }
 
 .dsh-auto-todo-main {
   flex: 1;
   min-width: 0;
-  padding: 20px 24px 28px;
+  --auto-todo-page-gutter: 24px;
+  padding: 20px var(--auto-todo-page-gutter) 28px;
+}
+
+/* Keep the board header on the same row as the macOS window controls. */
+html[data-platform="darwin"] .dsh-auto-todo-main {
+  padding-block-start: 10px;
+}
+
+html[data-platform="darwin"] [data-sidebar-collapsed] .dsh-auto-todo-header {
+  margin-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 160px) - var(--auto-todo-page-gutter)));
+}
+
+html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto-todo-header {
+  margin-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 84px) - var(--auto-todo-page-gutter)));
 }
 
 .dsh-auto-todo-header,
@@ -136,6 +122,7 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 }
 
 .dsh-auto-todo-dateTools {
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -165,12 +152,45 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 
 .dsh-auto-todo-board {
   position: relative;
-  display: flex;
-  gap: 16px;
-  min-height: 160px;
-  padding: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.dsh-auto-todo-board > .dsh-auto-todo-column {
+  padding: 8px 16px;
   background: var(--card);
-  border-radius: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.dsh-auto-todo-board > .dsh-auto-todo-column[data-drop-active] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--card-2);
+}
+
+.dsh-auto-todo-columnContent:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dsh-auto-todo-inboxToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.dsh-auto-todo-inboxToggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
 }
 
 .dsh-auto-todo-column {
@@ -190,10 +210,7 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 
 .dsh-auto-todo-column input,
 .dsh-auto-todo-group input,
-.dsh-auto-todo-card input,
-.dsh-auto-todo-main input,
-.dsh-auto-todo-main select,
-.dsh-auto-todo-main textarea {
+.dsh-auto-todo-card input {
   width: 100%;
   box-sizing: border-box;
   border: 0.5px solid var(--line);
@@ -223,6 +240,7 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 
 .dsh-auto-todo-row {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
   box-sizing: border-box;
@@ -237,6 +255,7 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 }
 
 .dsh-auto-todo-row > span,
+.dsh-auto-todo-taskText,
 .dsh-auto-todo-taskTitle {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -244,6 +263,8 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
 }
 
 .dsh-auto-todo-row .dsh-auto-todo-taskTitle {
+  display: block;
+  max-width: 100%;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -254,6 +275,90 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
   text-align: start;
 }
 
+.dsh-auto-todo-row:has(> .dsh-auto-todo-runDetails) {
+  flex-wrap: wrap;
+}
+
+.dsh-auto-todo-row:has(> .dsh-auto-todo-runToggle) > .dsh-auto-todo-taskText {
+  flex: 1 1 0;
+}
+
+.dsh-auto-todo-priority {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-auto-todo-priority[data-priority="P1"] {
+  color: var(--danger);
+}
+
+.dsh-auto-todo-priority[data-priority="P2"] {
+  color: var(--dsw-alias-state-warning-primary, #ba6000);
+}
+
+.dsh-auto-todo-priority[data-priority="P3"] {
+  color: var(--time);
+}
+
+.dsh-auto-todo-row > .dsh-auto-todo-runToggle {
+  flex: none;
+}
+
+.dsh-auto-todo-runDetails {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding-inline-start: 24px;
+  cursor: auto;
+  overflow-wrap: anywhere;
+}
+
+.dsh-auto-todo-runForm,
+.dsh-auto-todo-runForm label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsh-auto-todo-runForm {
+  margin-block-end: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+}
+
+.dsh-auto-todo-runForm :is(select, textarea) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.dsh-auto-todo-runForm textarea {
+  resize: vertical;
+}
+
+.dsh-auto-todo-runActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dsh-auto-todo-runDetails [role="status"] {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dsh-auto-todo-runToggle:focus-visible,
+.dsh-auto-todo-runDetails :is(button, textarea, select):focus-visible,
 .dsh-auto-todo-taskTitle:focus-visible,
 .dsh-auto-todo-taskSection textarea:focus-visible {
   outline: 2px solid var(--dsw-alias-label-primary);
@@ -349,20 +454,11 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
   transition: stroke-dashoffset 0.4s linear;
 }
 
-.dsh-auto-todo-row:has(> .dsh-auto-todo-status, > .dsh-auto-todo-fail) {
-  flex-wrap: wrap;
-  row-gap: 2px;
-}
-
 .dsh-auto-todo-status,
 .dsh-auto-todo-fail {
-  flex-basis: 100%;
-  min-width: 0;
-  margin: 0;
-  padding-inline-start: 24px;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-  line-height: 16px;
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 14px;
 }
 
 .dsh-auto-todo-status {
@@ -520,8 +616,14 @@ body[data-ds-dark-theme] .dsh-auto-todo-page {
   min-width: 0;
 }
 
-.dsh-auto-todo-keyField > span {
+.dsh-auto-todo-keyField > .dsh-auto-todo-settingInput {
   flex: 1;
+  min-width: 0;
+}
+
+.dsh-auto-todo-settingInput {
+  width: 100%;
+  box-sizing: border-box;
   min-width: 0;
 }
 
@@ -670,7 +772,7 @@ textarea.dsh-auto-todo-field {
 }
 
 @container (max-width: 600px) {
-  .dsh-auto-todo-main { padding-inline: 12px; }
+  .dsh-auto-todo-main { --auto-todo-page-gutter: 12px; }
   .dsh-auto-todo-settings { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .dsh-auto-todo-settingsNav { flex-direction: row; flex-wrap: wrap; }
 }
@@ -1023,6 +1125,85 @@ button[class*='swatch-'] {
   max-height: 100%;
 }
 
+.dsh-auto-todo-taskDialog[role="dialog"] {
+  --danger: var(--dsw-alias-state-error-primary);
+  width: min(600px, 100%);
+  max-width: 100%;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-dialogFields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+  gap: 12px 16px;
+  margin-block-start: 16px;
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-fieldLabel {
+  gap: 4px;
+  font-weight: 500;
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-fieldLabel > :is(input, select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font-weight: 400;
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-dueField {
+  display: grid;
+  gap: 4px;
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-clearDue {
+  justify-self: start;
+}
+
+.dsh-auto-todo-editorTags {
+  margin-block-start: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+}
+
+.dsh-auto-todo-editorTags summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.dsh-auto-todo-editorTagCount {
+  margin-inline-start: 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-auto-todo-editorTagList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 12px 12px;
+}
+
+.dsh-auto-todo-editorTagList button {
+  /* Use the same pill geometry for both toggle states. */
+  appearance: none;
+  border: 1px solid var(--dsw-alias-border-l3, transparent);
+  border-radius: 999px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  inline-size: max-content;
+  max-inline-size: 100%;
+  height: auto;
+  min-height: 28px;
+  padding-block: 3px;
+  overflow-wrap: anywhere;
+}
+
+.dsh-auto-todo-editorTagList button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
 .dsh-auto-todo-syncContent,
 .dsh-auto-todo-taskContent {
   min-height: 0;
@@ -1038,8 +1219,13 @@ button[class*='swatch-'] {
 }
 
 .dsh-auto-todo-taskSection {
-  padding-top: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
   border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.dsh-auto-todo-taskContent .dsh-auto-todo-taskSection .dsh-auto-todo-dialogFields {
+  margin-block-start: 0;
 }
 
 .dsh-auto-todo-taskSection h3 {

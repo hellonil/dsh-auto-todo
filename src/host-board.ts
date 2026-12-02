@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { hostModule } from './host-dependencies.ts'
 import { z } from 'zod'
 import { decodeBoard } from './board-validation.ts'
 import type { Board } from './client/board-model.ts'
+
+const { withFileLock, writeFileAtomic } = await hostModule<typeof import('@deepseek-ai/dsh-atomic-write')>('@deepseek-ai/dsh-atomic-write')
 
 export type CreateRequests = Record<string, { taskId: string; fingerprint: string }>
 
@@ -67,7 +69,10 @@ export class HostBoard {
 
   async import(value: string) {
     const board = decodeBoard(JSON.parse(value))
-    for (const task of board.tasks) delete task.revision
+    for (const task of board.tasks) {
+      delete task.revision
+      delete task.runs
+    }
     const imported = createHash('sha256').update(JSON.stringify(board)).digest('hex')
     await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
     return await withFileLock(this.file, async () => {

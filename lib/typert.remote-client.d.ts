@@ -4,7 +4,7 @@ import type {
   TypertRemoteInfo,
   TypertRemoteMethod,
 } from '@deepseek-ai/dsh-typert-protocol'
-import type { TaskClassification, TaskModelSettings, TaskModelUpdate } from 'dsh-auto-todo/types'
+import type { TaskClassification, TaskModelGroup, TaskModelSettings, TaskModelUpdate } from 'dsh-auto-todo/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespace$6175746f546f646f4d6f64656c {
@@ -13,6 +13,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     boardSnapshot: (revision: number) => Promise<RemoteResult<string>>
     classify: (task: TaskClassification, signal?: AbortSignal) => Promise<RemoteResult<number[]>>
     describeTag: (content: string, signal?: AbortSignal) => Promise<RemoteResult<string>>
+    dshModels: () => Promise<RemoteResult<TaskModelGroup[]>>
     models: (request: TaskModelUpdate, signal?: AbortSignal) => Promise<RemoteResult<string[]>>
     save: (request: TaskModelUpdate) => Promise<RemoteResult<TaskModelSettings>>
     settings: () => Promise<RemoteResult<TaskModelSettings>>
@@ -23,6 +24,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'autoTodoModel/boardSnapshot': (revision: number) => Promise<RemoteResult<string>>
     'autoTodoModel/classify': (task: TaskClassification, signal?: AbortSignal) => Promise<RemoteResult<number[]>>
     'autoTodoModel/describeTag': (content: string, signal?: AbortSignal) => Promise<RemoteResult<string>>
+    'autoTodoModel/dshModels': () => Promise<RemoteResult<TaskModelGroup[]>>
     'autoTodoModel/models': (request: TaskModelUpdate, signal?: AbortSignal) => Promise<RemoteResult<string[]>>
     'autoTodoModel/save': (request: TaskModelUpdate) => Promise<RemoteResult<TaskModelSettings>>
     'autoTodoModel/settings': () => Promise<RemoteResult<TaskModelSettings>>
@@ -38,6 +40,7 @@ export declare const TYPERT_REMOTE: TypertRemoteInfo<{
   readonly 'autoTodoModel/boardSnapshot': TypertRemoteMethod<{ readonly 'revision': number }, string>
   readonly 'autoTodoModel/classify': TypertRemoteMethod<{ readonly 'task': TaskClassification }, number[]>
   readonly 'autoTodoModel/describeTag': TypertRemoteMethod<{ readonly 'content': string }, string>
+  readonly 'autoTodoModel/dshModels': TypertRemoteMethod<{  }, TaskModelGroup[]>
   readonly 'autoTodoModel/models': TypertRemoteMethod<{ readonly 'request': TaskModelUpdate }, string[]>
   readonly 'autoTodoModel/save': TypertRemoteMethod<{ readonly 'request': TaskModelUpdate }, TaskModelSettings>
   readonly 'autoTodoModel/settings': TypertRemoteMethod<{  }, TaskModelSettings>

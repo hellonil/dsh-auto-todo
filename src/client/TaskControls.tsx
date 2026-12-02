@@ -1,7 +1,9 @@
 /** Input and row presentation shared by the board and today's sidebar list. */
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { AI_NOTE, timeSpans, type Tag, type Task } from './board-model.ts'
+import { AI_NOTE, isTaskCompleted, taskPriority, timeSpans, type Tag, type Task } from './board-model.ts'
 import type { Translate } from './AutoTodoPage.tsx'
+import type { ExecutionActions } from './execution-actions.ts'
+import { TaskExecution } from './TaskExecution.tsx'
 import type { ActivityState } from './task-actions.ts'
 
 /** Named tag swatches accepted by the editor. */
@@ -49,6 +51,7 @@ export function TaskRow(props: {
   date: string
   tags: Tag[]
   t: Translate
+  execution?: ExecutionActions | undefined
   activity?: ActivityState | undefined
   copied?: boolean
   collapsed?: boolean
@@ -60,8 +63,9 @@ export function TaskRow(props: {
   onToggle: () => void
   onCopy?: () => void
 }) {
-  const { task, date, t } = props
-  const done = task.completedDates.includes(date)
+  const { task, date, t, execution } = props
+  const done = isTaskCompleted(task, date)
+  const priority = taskPriority(task)
   const blocked = !done && Boolean(task.details?.blockedReason?.trim())
   const tags = props.tags.filter(tag => task.tagIds.includes(tag.id))
   return (
@@ -73,17 +77,21 @@ export function TaskRow(props: {
         const paint = tagPaint(tag.color)
         return <i key={tag.id} className={`dsh-auto-todo-dot ${paint.className}`} style={paint.style} />
       })}
-      {props.onOpen === undefined ? <Title task={task} done={done} /> : (
-        <button type="button" className="dsh-auto-todo-taskTitle" aria-haspopup="dialog"
-          aria-label={t('details.open', { title: task.title })} onClick={(event) => {
-          // Pointer gestures on the row already distinguish opening from dragging.
-          if (event.detail === 0) props.onOpen?.()
-        }}><Title task={task} done={done} /></button>
-      )}
+      <div className="dsh-auto-todo-taskText">
+        {props.onOpen === undefined ? <Title task={task} done={done} /> : (
+          <button type="button" className="dsh-auto-todo-taskTitle" aria-haspopup="dialog"
+            aria-label={t('details.open', { title: task.title })} onClick={(event) => {
+            // Pointer gestures on the row already distinguish opening from dragging.
+            if (event.detail === 0) props.onOpen?.()
+          }}><Title task={task} done={done} /></button>
+        )}
+        {props.activity !== undefined && <p role="status" className={props.activity === 'classifying' ? 'dsh-auto-todo-status' : 'dsh-auto-todo-fail'}>{t(`status.${props.activity}`)}</p>}
+      </div>
+      <span className="dsh-auto-todo-pill dsh-auto-todo-priority" data-priority={priority} aria-label={`${t('edit.priority')}: ${priority}`}>{priority}</span>
       {blocked && <span className="dsh-auto-todo-pill dsh-auto-todo-blocked">{t('details.blocked')}</span>}
       {task.recurrence !== 'none' && <span className="dsh-auto-todo-pill">{t(task.recurrence === 'daily' ? 'recurrence.daily' : 'recurrence.weekday')}</span>}
       {props.onCopy !== undefined && noteLinesFirst(task) && <button type="button" className="dsh-auto-todo-iconBtn" data-no-drag aria-label={props.copied ? t('copy.copied') : t('copy.copy')} onClick={props.onCopy}>{props.copied ? <CheckMark /> : <CopyMark />}</button>}
-      {props.activity !== undefined && <p role="status" className={props.activity === 'classifying' ? 'dsh-auto-todo-status' : 'dsh-auto-todo-fail'}>{t(`status.${props.activity}`)}</p>}
+      {execution !== undefined && <TaskExecution execution={execution} task={task} date={date} t={t} />}
       {props.paired !== undefined && <div className="dsh-auto-todo-pairBox"><span>{props.paired}</span><span>{task.title}</span></div>}
     </div>
   )

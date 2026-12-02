@@ -2,8 +2,9 @@
 import { useEffect, useState } from 'react'
 import { IconChecklistOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { HostObservable, InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { isBoard, boardDate, rowsFor, type Board } from './board-model.ts'
+import { isBoard, isTaskCompleted, boardDate, rowsFor, type Board } from './board-model.ts'
 import type { BoardActions } from './board-store.ts'
+import type { ExecutionActions } from './execution-actions.ts'
 import type { TaskActions, TaskActivity } from './task-actions.ts'
 import { TaskInput, TaskRow } from './TaskControls.tsx'
 
@@ -21,6 +22,7 @@ export interface TodayMustInjected {
   now: () => number
   actions: Pick<BoardActions, 'setCompleted'>
   tasks: Pick<TaskActions, 'addTask'>
+  execution?: ExecutionActions | undefined
   hooks: { board: HostObservable<Board>; activity: HostObservable<TaskActivity> }
 }
 
@@ -29,7 +31,7 @@ export interface TodayMustInjected {
  * @param props - shared board, clock and localized text.
  * @returns the right-sidebar tab body.
  */
-export function TodayMust({ useBoard, useActivity, now, actions, tasks: taskActions, t }: InjectFace<TodayMustInjected> & PropsLocale<'autoTodo'>) {
+export function TodayMust({ useBoard, useActivity, now, actions, tasks: taskActions, execution, t }: InjectFace<TodayMustInjected> & PropsLocale<'autoTodo'>) {
   const board = useBoard(state => state)
   const activity = useActivity(state => state)
   const [today, setToday] = useState(() => boardDate(now()))
@@ -61,8 +63,8 @@ export function TodayMust({ useBoard, useActivity, now, actions, tasks: taskActi
         <div className="dsh-auto-todo-list">
           {tasks.length === 0 && <p className="dsh-auto-todo-empty">{t('sidebar.empty')}</p>}
           {tasks.map(task => (
-            <TaskRow key={task.id} task={task} tags={board.tags} date={today} t={t} activity={activity[task.id]}
-              onToggle={() => { actions.setCompleted(task.id, today, !task.completedDates.includes(today)) }} />
+            <TaskRow key={task.id} task={task} tags={board.tags} date={today} t={t} activity={activity[task.id]} execution={execution}
+              onToggle={() => { actions.setCompleted(task.id, today, !isTaskCompleted(task, today)) }} />
           ))}
         </div>
       </div>

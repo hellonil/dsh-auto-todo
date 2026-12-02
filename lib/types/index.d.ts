@@ -1,11 +1,12 @@
 /** Host APIs for the profile's task board and its optional model actions. */
 import type { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
-import type { TaskClassification, TaskModelSettings, TaskModelUpdate } from './types.ts';
+import type { TaskClassification, TaskModelGroup, TaskModelSettings, TaskModelUpdate } from './types.ts';
 declare module '@deepseek-ai/dsh-typert-protocol' {
     interface RemoteErrorDetailsMap {
         'autoTodo/invalidSettings': Record<string, never>;
         'autoTodo/jevFailed': Record<string, never>;
+        'autoTodo/executionForbidden': Record<string, never>;
         'autoTodo/modelFailed': Record<string, never>;
     }
 }
@@ -20,6 +21,7 @@ export default class AutoTodoModel extends TypertRemoteService {
     boardImport(snapshot: string): Promise<string>;
     /** Apply one validated operation to the latest host board. */
     boardApply(operation: string): Promise<string>;
+    private startTaskRun;
     private read;
     private snapshot;
     /**
@@ -33,6 +35,7 @@ export default class AutoTodoModel extends TypertRemoteService {
      * @returns committed settings with the key omitted.
      */
     save(request: TaskModelUpdate): Promise<TaskModelSettings>;
+    dshModels(): Promise<TaskModelGroup[]>;
     private jev;
     /**
      * List models using the entered settings, or the saved key for the same endpoint.

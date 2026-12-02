@@ -32,7 +32,7 @@ export declare function createBoardStore(): {
             clearDay: (date: string) => void;
             renameGroup: (id: string, title: string) => void;
             dissolveGroup: (id: string) => void;
-            applyDrop: (subject: import("./board-model.ts").DragSubject, target: import("./board-model.ts").DropTarget) => void;
+            applyDrop: (subject: import("./board-model.ts").DragSubject, target: import("./board-model.ts").DropTarget, date?: string | undefined) => void;
             setViewedDate: (date: string) => void;
             setListHeight: (height: number, viewport: number) => void;
             reset: (today: string) => void;
@@ -61,7 +61,7 @@ export declare function createBoardStore(): {
         clearDay: (draft: Board, date: string) => void;
         renameGroup: (draft: Board, id: string, title: string) => void;
         dissolveGroup: (draft: Board, id: string) => void;
-        applyDrop: (draft: Board, subject: import("./board-model.ts").DragSubject, target: import("./board-model.ts").DropTarget) => void;
+        applyDrop: (draft: Board, subject: import("./board-model.ts").DragSubject, target: import("./board-model.ts").DropTarget, date?: string) => void;
         setViewedDate: (draft: Board, date: string) => void;
         setListHeight: (draft: Board, height: number, viewport: number) => void;
         reset: (draft: Board, today: string) => void;

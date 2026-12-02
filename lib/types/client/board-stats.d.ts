@@ -1,7 +1,7 @@
 /**
  * Completion, streak, tag, and inspiration figures for the stats page.
  * Rates count must-do tasks only. A day with no must-do tasks is left out
- * of a rate. A day counts as active when any visible task is checked.
+ * of a rate. A day counts as active when a must-do occurrence is checked.
  */
 import { type Board, type Column } from './board-model.ts';
 /** Must-do totals over an inclusive date range. */

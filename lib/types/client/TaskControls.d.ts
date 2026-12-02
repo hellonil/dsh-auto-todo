@@ -2,6 +2,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { type Tag, type Task } from './board-model.ts';
 import type { Translate } from './AutoTodoPage.tsx';
+import type { ExecutionActions } from './execution-actions.ts';
 import type { ActivityState } from './task-actions.ts';
 /** Named tag swatches accepted by the editor. */
 export declare const TAG_COLORS: readonly ["white", "orange", "amber", "green", "cyan", "blue", "violet", "pink", "red"];
@@ -28,6 +29,7 @@ export declare function TaskRow(props: {
     date: string;
     tags: Tag[];
     t: Translate;
+    execution?: ExecutionActions | undefined;
     activity?: ActivityState | undefined;
     copied?: boolean;
     collapsed?: boolean;

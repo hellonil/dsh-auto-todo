@@ -23,8 +23,7 @@ function BoardStatus({ state, retry, t, main }: {
   const error = state.saveFailed ? 'board.syncSaveFailed'
     : state.load === 'loadFailed' ? 'board.syncLoadFailed'
     : main && state.migrationFailed ? 'board.syncImportFailed' : undefined
-  const notice = state.migrationConflict ? 'board.syncConflict'
-    : !state.hasBoard && state.load === 'needsImport' && !main ? 'board.syncOpenPanel'
+  const notice = !state.hasBoard && state.load === 'needsImport' && !main ? 'board.syncOpenPanel'
     : !state.hasBoard && error === undefined ? 'board.syncLoading' : undefined
   if (notice === undefined && error === undefined) return null
   return <div className={main ? 'dsh-auto-todo-page' : 'dsh-auto-todo-sidebar'}

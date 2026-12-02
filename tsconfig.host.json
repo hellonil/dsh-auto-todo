@@ -10,6 +10,7 @@
     "src/board-actions.ts",
     "src/board-validation.ts",
     "src/host-board.ts",
+    "src/task-runner.ts",
     "src/client/board-model.ts"
   ],
   "extends": "./tsconfig.json"

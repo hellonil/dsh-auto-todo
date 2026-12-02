@@ -1,13 +1,22 @@
 /**
  * Task board records and the edits the tasks page commits.
- * A task is visible on a date when that date is inside its range and matches
- * its repeat rule, or when the date was pulled in by sync. Completion is
- * stored per date. Groups are a single level of rows in one column.
+ * Must-do tasks are dated; inbox tasks are always visible and have one shared
+ * completion state. Groups are a single level of rows in one column.
  */
-/** Must-do or optional column. */
+/** Must-do or global inbox column (`optional` is the persisted key). */
 export type Column = 'must' | 'optional';
 /** Repeat rule stored on a task. */
 export type Recurrence = 'none' | 'daily' | 'weekday';
+export declare const PRIORITIES: readonly ["P1", "P2", "P3", "P4"];
+export type Priority = typeof PRIORITIES[number];
+export declare const DEFAULT_PRIORITY: Priority;
+export interface TaskRun {
+    requestId: string;
+    workspaceId: string;
+    sessionId?: string;
+    startedAt?: number;
+    status: 'starting' | 'submitted' | 'failed' | 'uncertain';
+}
 /** Named swatch. Imported boards may store a hex color instead. */
 export type TagColor = 'white' | 'orange' | 'amber' | 'green' | 'cyan' | 'blue' | 'violet' | 'pink' | 'red';
 /** One label chip. */
@@ -63,8 +72,13 @@ export interface Task {
     tagIds: string[];
     /** Note cards, in display order. */
     notes: Note[];
-    /** Dates on which the task is checked. */
+    /** Dates on which the must-do occurrences are checked. */
     completedDates: string[];
+    /** Actual completion date of the single inbox occurrence; omitted on legacy tasks. */
+    inboxCompletedOn?: string | null;
+    /** Omitted on legacy tasks, which use P3. */
+    priority?: Priority;
+    runs?: Record<string, TaskRun>;
     /** Dates removed from an otherwise visible span. */
     skippedDates: string[];
     /** Dates added by sync that the range itself does not cover. */
@@ -161,6 +175,7 @@ export type BoardRow = {
 /** Fields the editor writes through. */
 export interface TaskPatch {
     column?: Column;
+    priority?: Priority;
     tagIds?: string[];
     details?: TaskDetails;
     progressEntry?: string;
@@ -262,6 +277,13 @@ export declare function clampListHeight(height: number, viewport: number): numbe
  * @returns true when that date still shows the task.
  */
 export declare function visibleOn(task: Task, iso: string): boolean;
+/** The assigned priority, including legacy tasks without an explicit value. */
+export declare function taskPriority(task: Task): Priority;
+/** The intentionally separate, once-per-task inbox completion date. */
+export declare function inboxCompletionDate(task: Task): string | null;
+export declare function isTaskCompleted(task: Task, date: string): boolean;
+export declare function taskRunKey(task: Task, date: string): string;
+export declare function getTaskRun(task: Task, date: string): TaskRun | undefined;
 /**
  * Report whether deleting the date would remove the task entirely.
  * @param task - task record.
@@ -281,14 +303,15 @@ export declare function livesOnlyOn(task: Task, iso: string): boolean;
  */
 export declare function addTask(board: Board, column: Column, title: string, date: string, tagIds: readonly string[], now: number): string | null;
 /**
- * Check or uncheck a task on one date.
+ * Check or uncheck one must-do occurrence, or the shared inbox task.
  * @param board - board draft.
  * @param id - task id.
  * @param date - date being toggled.
  * @param done - checked state to store.
+ * @param today - actual Shanghai date for inbox completions.
  * @returns nothing.
  */
-export declare function setCompleted(board: Board, id: string, date: string, done: boolean): void;
+export declare function setCompleted(board: Board, id: string, date: string, done: boolean, today?: string): void;
 /**
  * Write editor fields that keep the start on or before the due date.
  * @param board - board draft.
@@ -299,6 +322,7 @@ export declare function setCompleted(board: Board, id: string, date: string, don
 export declare function updateTask(board: Board, id: string, patch: TaskPatch, progress?: {
     source: TaskProgress['source'];
     now: number;
+    date?: string;
 }): void;
 /**
  * Add a note card.
@@ -424,7 +448,7 @@ export declare function dissolveGroup(board: Board, id: string): void;
  * @param target - drop target. Group frames only move among top-level slots.
  * @returns nothing.
  */
-export declare function applyDrop(board: Board, subject: DragSubject, target: DropTarget): void;
+export declare function applyDrop(board: Board, subject: DragSubject, target: DropTarget, date?: string): void;
 /**
  * Change the date the page is showing.
  * @param board - board draft.

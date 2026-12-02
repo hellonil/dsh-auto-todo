@@ -3,14 +3,16 @@
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useEffect, useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AutoTodoPage } from '../src/client/AutoTodoPage.tsx'
 import { TodayMust } from '../src/client/TodayMust.tsx'
+import { ModelSettings } from '../src/client/ModelSettings.tsx'
 import { createBoardStore } from '../src/client/board-store.ts'
-import { addTask, emptyBoard, isoDate, updateTask } from '../src/client/board-model.ts'
+import { addTask, emptyBoard, isTaskCompleted, isoDate, updateTask } from '../src/client/board-model.ts'
+import type { ExecutionActions } from '../src/client/execution-actions.ts'
 import { TaskDetails } from '../src/client/TaskDetails.tsx'
 import { zh, type AutoTodoKey } from '../src/client/locales.ts'
-import type { ModelActions } from '../src/client/model-actions.ts'
+import { loadDshModels, type ModelActions } from '../src/client/model-actions.ts'
 import { createTaskActions } from '../src/client/task-actions.ts'
 
 const NOW = new Date(2026, 10, 26, 15, 0, 0).getTime()
@@ -23,7 +25,7 @@ function text(key: AutoTodoKey, params?: Record<string, string | number>): strin
   return value
 }
 
-function mount(options?: { broken?: boolean; sidebar?: boolean }) {
+function mount(options?: { broken?: boolean; sidebar?: boolean; execution?: ExecutionActions }) {
   localStorage.clear()
   const clock = () => NOW
   const instance = createBoardStore().create('page-spec')
@@ -54,8 +56,8 @@ function mount(options?: { broken?: boolean; sidebar?: boolean }) {
     const useActivity = (() => tasks.activity.getSnapshot()) as never
     const t = text as never
     return <>
-      <AutoTodoPage useBoard={useBoard} useActivity={useActivity} actions={instance.actions} tasks={tasks} model={model} now={clock} t={t} />
-      {options?.sidebar && <TodayMust useBoard={useBoard} useActivity={useActivity} actions={instance.actions} tasks={tasks} now={clock} t={t} />}
+      <AutoTodoPage useBoard={useBoard} useActivity={useActivity} actions={instance.actions} tasks={tasks} model={model} execution={options?.execution} now={clock} t={t} />
+      {options?.sidebar && <TodayMust useBoard={useBoard} useActivity={useActivity} actions={instance.actions} tasks={tasks} execution={options.execution} now={clock} t={t} />}
     </>
   }
   const view = render(<View />)
@@ -80,14 +82,54 @@ function taskRow(title: string): HTMLElement {
   return row
 }
 
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  })
+})
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   window.innerWidth = 1280
   localStorage.clear()
 })
 
 describe('auto todo page', () => {
+  it('uses the conversation model catalog before the plugin-specific endpoint', async () => {
+    const groups = [{ id: 'custom', name: 'Custom', models: [{ id: 'alt', name: 'Alternate' }] }]
+    const fallback = vi.fn(async () => groups)
+    expect(await loadDshModels(async () => ({ groups, failures: [new Error('One provider unavailable')] }), fallback)).toEqual(groups)
+    expect(await loadDshModels(async () => ({ groups: [], failures: [] }), fallback)).toEqual([])
+    expect(fallback).not.toHaveBeenCalled()
+    expect(await loadDshModels(() => { throw new Error('Host endpoint unavailable') }, fallback)).toEqual(groups)
+    expect(await loadDshModels(async () => ({ groups: [], failures: [new Error('All providers unavailable')] }), fallback)).toEqual(groups)
+    expect(fallback).toHaveBeenCalledTimes(2)
+  })
+
+  it('saves a DSH model choice and can return to the default', async () => {
+    const settings = { mode: 'dsh' as const, endpoint: '', model: '', keyConfigured: false, dshProvider: 'default', dshModel: 'base' }
+    const save = vi.fn<ModelActions['save']>().mockImplementation(async update => ({ ...settings, ...update }))
+    const model: ModelActions = {
+      settings: async () => settings, save, models: async () => [], classify: async () => [], describeTag: async () => '',
+      dshModels: async () => [{ id: 'custom', name: 'Custom', models: [{ id: 'alt', name: 'Alternate' }] }],
+    }
+    render(<ModelSettings model={model} t={text as never} />)
+    const option = await screen.findByRole<HTMLOptionElement>('option', { name: 'Alternate' })
+    const select = screen.getByRole('combobox', { name: text('settings.model') })
+    const submit = screen.getByRole('button', { name: text('settings.save') })
+    fireEvent.change(select, { target: { value: option.value } })
+    fireEvent.click(submit)
+    await screen.findByRole('status')
+    expect(save).toHaveBeenLastCalledWith({ mode: 'dsh', endpoint: '', model: '', selection: { provider: 'custom', model: 'alt' } })
+    fireEvent.change(select, { target: { value: '' } })
+    fireEvent.click(submit)
+    await screen.findByRole('status')
+    expect(save).toHaveBeenLastCalledWith({ mode: 'dsh', endpoint: '', model: '' })
+  })
+
   it('syncs new and checked must-do tasks between the board and sidebar', () => {
     const { instance, model } = mount({ sidebar: true })
     const sidebar = within(screen.getByRole('region', { name: text('sidebar.today') }))
@@ -114,11 +156,80 @@ describe('auto todo page', () => {
     expect(sidebar.getAllByRole('checkbox').map(row => row.getAttribute('aria-label'))).toEqual(['右侧栏添加', '任务板添加'])
   })
 
+  it('edits the priority on the board and reflects it in both task views', () => {
+    const { instance } = mount({ sidebar: true })
+    change(() => { instance.actions.addTask('must', '选择优先级', '2026-11-26', [], NOW) })
+    const sidebar = within(screen.getByRole('region', { name: text('sidebar.today') }))
+    expect(sidebar.getByText('P3')).toBeTruthy()
+    expect(within(taskRow('选择优先级')).getByText('P3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: text('details.open', { title: '选择优先级' }) }))
+    const editor = within(screen.getByRole('dialog', { name: text('edit.title') }))
+    const priority = editor.getByRole('combobox', { name: text('edit.priority') })
+    expect(priority).toHaveProperty('value', 'P3')
+    fireEvent.change(priority, { target: { value: 'P1' } })
+    expect(instance.getSnapshot().tasks[0]?.priority).toBe('P1')
+    fireEvent.click(editor.getByText(text('edit.close')))
+    expect(sidebar.getByText('P1')).toBeTruthy()
+    expect(within(taskRow('选择优先级')).getByText('P1')).toBeTruthy()
+  })
+
+  it('links the task menu and sidebar to the session for the current occurrence', () => {
+    const open = vi.fn<ExecutionActions['open']>()
+    const cleanupWatch = vi.fn()
+    const watch = vi.fn<ExecutionActions['watch']>((_, publish) => { publish('running'); return cleanupWatch })
+    const execution: ExecutionActions = {
+      list: { getSnapshot: () => null, subscribe: () => () => {} }, start: vi.fn(), open, watch,
+    }
+    const { instance, unmount } = mount({ sidebar: true, execution })
+    change(() => {
+      const id = instance.actions.addTask('must', '关联会话', '2026-11-26', [], NOW)
+      instance.store.update(draft => {
+        const task = draft.tasks.find(item => item.id === id)!
+        task.runs = { '2026-11-26': { requestId: 'request', workspaceId: 'workspace', sessionId: 'session', status: 'submitted' } }
+      })
+    })
+    const sidebar = within(screen.getByRole('region', { name: text('sidebar.today') }))
+    expect(sidebar.getByRole('status').textContent).toBe(text('run.running'))
+    fireEvent.click(sidebar.getByRole('button', { name: text('run.open') }))
+    fireEvent.contextMenu(taskRow('关联会话'), { clientX: 4, clientY: 4 })
+    fireEvent.click(screen.getByRole('menuitem', { name: text('run.open') }))
+    expect(open.mock.calls).toEqual([['session'], ['session']])
+    expect(watch).toHaveBeenCalledWith('session', expect.any(Function))
+    unmount()
+    expect(cleanupWatch).toHaveBeenCalledTimes(2)
+  })
+  it('executes only after the user selects a workspace and submits the inline form', async () => {
+    const workspaces = [{ workspaceId: 'workspace', title: 'Workspace', path: '/workspace' }]
+    const start = vi.fn<ExecutionActions['start']>(async ({ requestId }) => ({ requestId, workspaceId: 'workspace', sessionId: 'session', status: 'submitted' }))
+    const { instance } = mount({ execution: {
+      list: { getSnapshot: () => workspaces, subscribe: () => () => {} }, start, open: vi.fn(), watch: () => () => {},
+    } })
+    change(() => { instance.actions.addTask('must', '发送进度', '2026-11-26', [], NOW) })
+    const row = within(taskRow('发送进度'))
+    fireEvent.click(row.getByRole('button', { name: text('run.configure') }))
+    const workspacesField = row.getByRole('combobox', { name: text('run.workspace') })
+    expect(document.activeElement).toBe(workspacesField)
+    const instructions = row.getByRole('textbox', { name: text('run.text') })
+    expect(instructions).toHaveProperty('value', '发送进度')
+    const execute = row.getByRole('button', { name: text('run.execute') })
+    expect(execute).toHaveProperty('disabled', true)
+    fireEvent.change(workspacesField, { target: { value: 'workspace' } })
+    fireEvent.change(instructions, { target: { value: '  汇总完成的工作  ' } })
+    expect(start).not.toHaveBeenCalled()
+    fireEvent.click(execute)
+    await row.findByRole('button', { name: text('run.open') })
+    expect(start).toHaveBeenCalledExactlyOnceWith({ taskId: instance.getSnapshot().tasks[0]!.id, date: '2026-11-26', workspaceId: 'workspace', text: '汇总完成的工作', requestId: expect.any(String) })
+    expect(row.queryByRole('textbox', { name: text('run.text') })).toBeNull()
+    expect(row.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+  })
+
+
   it('automatically tags new tasks from both views and keeps a failed task', async () => {
     const { instance, model } = mount({ sidebar: true })
     change(() => { instance.actions.saveTag('工作', 'blue', '工作事项') })
     const tag = instance.getSnapshot().tags[0]!
     const sidebar = within(screen.getByRole('region', { name: text('sidebar.today') }))
+    fireEvent.click(screen.getByRole('button', { name: text('column.optional') }))
     const mainInput = screen.getByRole('textbox', { name: text('add.optional') })
     const sidebarInput = sidebar.getByRole('textbox', { name: text('add.must') })
     const submit = (input: HTMLElement, title: string) => {
@@ -220,7 +331,7 @@ describe('auto todo page', () => {
     fireEvent.click(dialog.getByRole('button', { name: text('sync.confirm') }))
     expect(instance.getSnapshot().tasks[0]?.extraDates).toContain('2026-11-26')
     expect(instance.getSnapshot().tasks[2]?.extraDates).toEqual([])
-    if (hasCompletedTask) expect(instance.getSnapshot().tasks[3]?.completedDates).toContain('2026-11-26')
+    if (hasCompletedTask) expect(isTaskCompleted(instance.getSnapshot().tasks[3]!, '2026-11-26')).toBe(true)
   })
 
   it('shows an empty source picker when only the viewed date has unfinished tasks', () => {
@@ -264,6 +375,7 @@ describe('auto todo page', () => {
   it('classifies into existing tags on demand and keeps the original tags and column', async () => {
     const { instance, model } = mount()
     model.classify.mockResolvedValueOnce([0, 2])
+    fireEvent.click(screen.getByRole('button', { name: text('column.optional') }))
     const input = screen.getByLabelText(text('add.optional'))
     fireEvent.change(input, { target: { value: '1. 选做 写，核对' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -468,7 +580,7 @@ describe('auto todo page', () => {
       instance.actions.addNote(id, `${'字'.repeat(150)}\n第二行`)
       instance.actions.saveTag('工作', 'blue', '')
       instance.actions.toggleTaskTag(id, instance.getSnapshot().tags[0]!.id)
-      instance.actions.addTask('optional', '前天', '2026-11-24', [], NOW)
+      instance.actions.addTask('must', '前天', '2026-11-24', [], NOW)
     })
     fireEvent.contextMenu(taskRow('说明很长').querySelector('[data-no-drag]')!, { clientX: 1, clientY: 1 })
     fireEvent.pointerDown(taskRow('说明很长'), { button: 2, clientX: 1, clientY: 1 })
@@ -481,7 +593,11 @@ describe('auto todo page', () => {
     expect(instance.getSnapshot().tasks.find(task => task.title === '说明很长')!.due).toBeNull()
     fireEvent.change(due, { target: { value: '2026-11-28' } })
     fireEvent.click(screen.getByRole('button', { name: text('edit.clearDue') }))
-    fireEvent.click(screen.getByRole('button', { name: '工作' }))
+    const tags = screen.getByText(text('tags.settings'), { selector: 'summary span' }).closest('details')!
+    expect(tags.open).toBe(false)
+    fireEvent.click(tags.querySelector('summary')!)
+    expect(tags.open).toBe(true)
+    fireEvent.click(within(tags).getByRole('button', { name: '工作' }))
     fireEvent.click(screen.getByRole('button', { name: text('note.expand') }))
     fireEvent.click(screen.getByRole('button', { name: text('note.collapse') }))
     fireEvent.click(screen.getByRole('button', { name: /第二行/ }))
@@ -515,6 +631,34 @@ describe('auto todo page', () => {
     fireEvent.blur(cell)
     expect(screen.queryByRole('button', { name: text('nav.inspiration') })).toBeNull()
     expect(screen.getByRole('button', { name: text('nav.stats') })).toBeTruthy()
+  })
+
+  it('moves tasks both ways between stacked modules, including into a closed inbox', () => {
+    const { instance } = mount()
+    change(() => { instance.actions.addTask('must', '移动任务', '2026-11-26', [], NOW) })
+    const today = screen.getByRole('region', { name: text('column.must') })
+    const inbox = screen.getByRole('region', { name: text('column.optional') })
+    const toggle = within(inbox).getByRole('button', { name: text('column.optional') })
+    expect(today.nextElementSibling).toBe(inbox)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(inbox).queryByRole('textbox')).toBeNull()
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === today) return rect(0, 0, 200, 100)
+      if (this === inbox) return rect(0, 110, 200, 80)
+      return rect(0, 0, 0, 0)
+    })
+    fireEvent.pointerDown(taskRow('移动任务'), { button: 0, clientX: 20, clientY: 60 })
+    fireEvent.pointerMove(window, { clientX: 20, clientY: 130 })
+    expect(inbox.getAttribute('data-drop-active')).toBe('true')
+    fireEvent.pointerUp(window, { clientX: 20, clientY: 130 })
+    expect(instance.getSnapshot().tasks[0]!.column).toBe('optional')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    fireEvent.pointerDown(taskRow('移动任务'), { button: 0, clientX: 20, clientY: 165 })
+    fireEvent.pointerMove(window, { clientX: 20, clientY: 30 })
+    fireEvent.pointerUp(window, { clientX: 20, clientY: 30 })
+    expect(instance.getSnapshot().tasks[0]!.column).toBe('must')
+    expect(today.contains(taskRow('移动任务'))).toBe(true)
   })
 
   it('reorders rows, joins a group, and closes dialogs from the chrome', async () => {
@@ -568,6 +712,7 @@ describe('auto todo page', () => {
     fireEvent.pointerMove(window, { clientX: 320, clientY: 4 })
     fireEvent.pointerMove(window, { clientX: 320, clientY: 200 })
     fireEvent.pointerUp(window, { clientX: 320, clientY: 200 })
+    fireEvent.click(screen.getByRole('button', { name: text('column.optional') }))
     change(() => {
       instance.actions.applyDrop({ kind: 'task', id: first! }, { kind: 'pair', taskId: second! })
       instance.actions.addNote(second!, 'AI任务\n正文')

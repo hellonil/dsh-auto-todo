@@ -1,11 +1,11 @@
 /**
  * Completion, streak, tag, and inspiration figures for the stats page.
  * Rates count must-do tasks only. A day with no must-do tasks is left out
- * of a rate. A day counts as active when any visible task is checked.
+ * of a rate. A day counts as active when a must-do occurrence is checked.
  */
 
 import {
-  addDays, elapsedDays, type Board, type Column, mustOn, visibleOn, weekdayIndex, weekStart,
+  addDays, elapsedDays, inboxCompletionDate, isTaskCompleted, type Board, type Column, mustOn, visibleOn, weekdayIndex, weekStart,
 } from './board-model.ts'
 
 /** Must-do totals over an inclusive date range. */
@@ -101,16 +101,17 @@ export function percentOf(rate: number | null): number | null {
 }
 
 function isActive(board: Board, date: string): boolean {
-  return board.tasks.some(task => visibleOn(task, date) && task.completedDates.includes(date))
+  return board.tasks.some(task => task.column === 'must' && visibleOn(task, date) && isTaskCompleted(task, date))
 }
 
 function hasTasks(board: Board, date: string): boolean {
-  return board.tasks.some(task => visibleOn(task, date))
+  return board.tasks.some(task => task.column === 'must' && visibleOn(task, date))
 }
 
 function earliest(board: Board): string | null {
   let first: string | null = null
   for (const task of board.tasks) {
+    if (task.column !== 'must') continue
     const candidate = task.extraDates.reduce((min, date) => date < min ? date : min, task.start)
     if (first === null || candidate < first) first = candidate
   }
@@ -177,6 +178,11 @@ export function tagInsight(board: Board, today: string): TagInsight {
   let completed = 0
   for (const task of board.tasks) {
     if (task.tagIds.length === 0) continue
+    if (task.column === 'optional') {
+      const date = inboxCompletionDate(task)
+      if (date !== null && date <= today) completed += 1
+      continue
+    }
     for (const date of task.completedDates) {
       if (date <= today && visibleOn(task, date)) completed += 1
     }
@@ -185,11 +191,17 @@ export function tagInsight(board: Board, today: string): TagInsight {
   const stalled = board.tags.filter((tag) => {
     let seen = false
     let progressed = false
+    for (const task of board.tasks) {
+      if (task.column !== 'optional' || !task.tagIds.includes(tag.id)) continue
+      seen = true
+      const date = inboxCompletionDate(task)
+      if (date !== null && date >= start && date <= today) progressed = true
+    }
     for (let date = start; date <= today; date = addDays(date, 1)) {
       for (const task of board.tasks) {
-        if (!task.tagIds.includes(tag.id) || !visibleOn(task, date)) continue
+        if (task.column !== 'must' || !task.tagIds.includes(tag.id) || !visibleOn(task, date)) continue
         seen = true
-        if (task.completedDates.includes(date)) progressed = true
+        if (isTaskCompleted(task, date)) progressed = true
       }
     }
     return seen && !progressed
