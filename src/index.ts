@@ -9,7 +9,7 @@ import type { TaskClassification, TaskDshModel, TaskModelGroup, TaskModelSetting
 import { registerAgentTools } from './agent-tools.ts'
 import { decodeBoardOperation } from './board-validation.ts'
 import { HostBoard } from './host-board.ts'
-import { decodeTaskRunRequest, startTaskRun } from './task-runner.ts'
+import { decodeTaskRunRequest, finishTaskRun, finishTaskRunSchema, prepareTaskRun, startTaskRun } from './task-runner.ts'
 
 const { credentialRef } = await hostModule<typeof import('@deepseek-ai/dsh-credentials')>('@deepseek-ai/dsh-credentials')
 const { Remote, RemoteError, TypertRemoteService } = await hostModule<typeof import('@deepseek-ai/dsh-typert-protocol')>('@deepseek-ai/dsh-typert-protocol')
@@ -100,18 +100,24 @@ export default class AutoTodoModel extends TypertRemoteService {
   @Remote
   async boardApply(operation: string): Promise<string> {
     const envelope = JSON.parse(operation) as { name?: unknown; request?: unknown } | null
-    if (envelope?.name === 'startTaskRun' && typeof envelope.request === 'string') {
-      return this.startTaskRun(envelope.request)
+    if ((envelope?.name === 'startTaskRun' || envelope?.name === 'prepareTaskRun' || envelope?.name === 'finishTaskRun')
+      && typeof envelope.request === 'string') {
+      return this.runTask(envelope.name, envelope.request)
     }
     return JSON.stringify(await this.board.apply(decodeBoardOperation(operation)))
   }
 
-  private async startTaskRun(request: string): Promise<string> {
+  private async runTask(operation: 'startTaskRun' | 'prepareTaskRun' | 'finishTaskRun', request: string): Promise<string> {
     const invocation = this.ctx.invocation
     if (invocation?.peer.principal.kind !== 'owner') {
       throw new RemoteError('autoTodo/executionForbidden', 'Only the Host owner can start a task session', {})
     }
     invocation.signal.throwIfAborted()
+    if (operation === 'finishTaskRun') {
+      const input = finishTaskRunSchema.safeParse(JSON.parse(request))
+      if (!input.success) throw new RemoteError('autoTodo/executionInvalid', 'Invalid task execution receipt.', {})
+      return JSON.stringify(await finishTaskRun(this.board, input.data))
+    }
     const controller: TaskRunSessionController | undefined = this.ctx.get('sessionController')
     const registry: TaskRunWorkspaceRegistry | undefined = this.ctx.get('workspaceRegistry')
     if (!controller || !registry) {
@@ -120,9 +126,13 @@ export default class AutoTodoModel extends TypertRemoteService {
     let input: ReturnType<typeof decodeTaskRunRequest>
     try { input = decodeTaskRunRequest(request) }
     catch { throw new RemoteError('autoTodo/executionInvalid', 'Check the selected workspace and task text.', {}) }
+    const sessions = {
+      hasWorkspace: (id: string) => registry.get(id) !== undefined,
+      create: async (workspaceId: string) => (await controller.create({ workspaceId })).sessionId,
+    }
+    if (operation === 'prepareTaskRun') return JSON.stringify(await prepareTaskRun(this.board, sessions, input))
     const result = await startTaskRun(this.board, {
-      hasWorkspace: id => registry.get(id) !== undefined,
-      create: async workspaceId => (await controller.create({ workspaceId })).sessionId,
+      ...sessions,
       prompt: async (sessionId, requestId, text) => {
         await controller.prompt({ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] }, AbortSignal.timeout(30_000))
       },

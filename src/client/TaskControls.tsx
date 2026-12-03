@@ -53,6 +53,7 @@ export function TaskRow(props: {
   t: Translate
   execution?: ExecutionActions | undefined
   activity?: ActivityState | undefined
+  selected?: boolean
   copied?: boolean
   collapsed?: boolean
   paired?: string | undefined
@@ -68,28 +69,50 @@ export function TaskRow(props: {
   const priority = taskPriority(task)
   const blocked = !done && Boolean(task.details?.blockedReason?.trim())
   const tags = props.tags.filter(tag => task.tagIds.includes(tag.id))
+  const boardRow = props.onOpen !== undefined
+  const recurrence = task.recurrence === 'none' ? null : t(task.recurrence === 'daily' ? 'recurrence.daily' : 'recurrence.weekday')
+  const priorityLabel = <span className="dsh-auto-todo-pill dsh-auto-todo-priority" data-priority={priority} aria-label={`${t('edit.priority')}: ${priority}`}>{priority}</span>
+  const blockedLabel = blocked && <span className="dsh-auto-todo-pill dsh-auto-todo-blocked">{t('details.blocked')}</span>
   return (
     <div className={`dsh-auto-todo-row ${props.collapsed ? 'dsh-auto-todo-collapsed' : ''} ${props.paired !== undefined ? 'dsh-auto-todo-pair' : ''}`} data-row data-kind="task" data-id={task.id}
+      data-task-summary={boardRow ? 'true' : undefined} data-selected={props.selected ? 'true' : undefined}
       data-draggable={props.onPointerDown !== undefined ? 'true' : undefined} data-column={task.column} data-child={props.child ? 'true' : undefined} data-group={task.groupId ?? undefined}
       onPointerDown={props.onPointerDown} onContextMenu={props.onMenu}>
       <button type="button" role="checkbox" aria-label={task.title} aria-checked={done} data-no-drag className={done ? 'dsh-auto-todo-boxOn' : 'dsh-auto-todo-box'} onClick={props.onToggle} />
-      {tags.map((tag) => {
+      {!boardRow && tags.map((tag) => {
         const paint = tagPaint(tag.color)
         return <i key={tag.id} className={`dsh-auto-todo-dot ${paint.className}`} style={paint.style} />
       })}
       <div className="dsh-auto-todo-taskText">
         {props.onOpen === undefined ? <Title task={task} done={done} /> : (
-          <button type="button" className="dsh-auto-todo-taskTitle" aria-haspopup="dialog"
+          <button type="button" className="dsh-auto-todo-taskTitle" aria-haspopup="dialog" aria-expanded={Boolean(props.selected)}
             aria-label={t('details.open', { title: task.title })} onClick={(event) => {
             // Pointer gestures on the row already distinguish opening from dragging.
             if (event.detail === 0) props.onOpen?.()
           }}><Title task={task} done={done} /></button>
         )}
+        {boardRow && <div className="dsh-auto-todo-taskMeta">
+          <span className="dsh-auto-todo-taskSchedule">
+            <Glyph><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></Glyph>
+            <span>
+              {recurrence !== null && <>{recurrence}{' · '}</>}
+              <time dateTime={task.start}>{task.start}</time>
+              {task.time && <> <time dateTime={task.time}>{task.time}</time></>}
+              {task.due && <>{' · '}{t('edit.due')} <time dateTime={task.due}>{task.due}</time></>}
+            </span>
+          </span>
+          {priorityLabel}
+          {blockedLabel}
+          {tags.map((tag) => {
+            const paint = tagPaint(tag.color)
+            return <span className="dsh-auto-todo-taskTag" key={tag.id}>
+              <i aria-hidden="true" className={`dsh-auto-todo-dot ${paint.className}`} style={paint.style} />{tag.name}
+            </span>
+          })}
+        </div>}
         {props.activity !== undefined && <p role="status" className={props.activity === 'classifying' ? 'dsh-auto-todo-status' : 'dsh-auto-todo-fail'}>{t(`status.${props.activity}`)}</p>}
       </div>
-      <span className="dsh-auto-todo-pill dsh-auto-todo-priority" data-priority={priority} aria-label={`${t('edit.priority')}: ${priority}`}>{priority}</span>
-      {blocked && <span className="dsh-auto-todo-pill dsh-auto-todo-blocked">{t('details.blocked')}</span>}
-      {task.recurrence !== 'none' && <span className="dsh-auto-todo-pill">{t(task.recurrence === 'daily' ? 'recurrence.daily' : 'recurrence.weekday')}</span>}
+      {!boardRow && <>{priorityLabel}{blockedLabel}{recurrence !== null && <span className="dsh-auto-todo-pill">{recurrence}</span>}</>}
       {props.onCopy !== undefined && noteLinesFirst(task) && <button type="button" className="dsh-auto-todo-iconBtn" data-no-drag aria-label={props.copied ? t('copy.copied') : t('copy.copy')} onClick={props.onCopy}>{props.copied ? <CheckMark /> : <CopyMark />}</button>}
       {execution !== undefined && <TaskExecution execution={execution} task={task} date={date} t={t} />}
       {props.paired !== undefined && <div className="dsh-auto-todo-pairBox"><span>{props.paired}</span><span>{task.title}</span></div>}

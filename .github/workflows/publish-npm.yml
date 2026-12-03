@@ -1,6 +1,8 @@
 name: Publish to npm
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -16,13 +18,17 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hellonil/dsh-auto-todo'
+    if: >-
+      github.repository == 'hellonil/dsh-auto-todo' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
       PACKAGE_NAME: 'dsh-auto-todo'
       ARCHIVE_PREFIX: 'dsh-auto-todo'
     steps:
@@ -37,10 +43,13 @@ jobs:
       - name: Download and verify published Release archive
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" |
+              jq -e '.status == "behind" or .status == "identical"' >/dev/null
+          fi
           version=${RELEASE_TAG#v}
           archive="$ARCHIVE_PREFIX-$version.tgz"
           release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
@@ -61,9 +70,29 @@ jobs:
             ' >/dev/null
 
       - name: Publish with npm Trusted Publishing
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
-          archive="$RUNNER_TEMP/$ARCHIVE_PREFIX-${RELEASE_TAG#v}.tgz"
-          npm publish "$archive" --ignore-scripts --access public --registry=https://registry.npmjs.org/
+          version=${RELEASE_TAG#v}
+          archive="$RUNNER_TEMP/$ARCHIVE_PREFIX-$version.tgz"
+          encoded_name=$(jq -rn --arg name "$PACKAGE_NAME" '$name | @uri')
+          metadata="$RUNNER_TEMP/npm-version.json"
+          status=$(curl --silent --show-error --retry 3 --max-time 20 \
+            --header 'Cache-Control: no-cache' --output "$metadata" --write-out '%{http_code}' \
+            "https://registry.npmjs.org/$encoded_name/$version")
+          case "$status" in
+            200)
+              integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+              if ! jq -e --arg integrity "$integrity" '.dist.integrity == $integrity' "$metadata" >/dev/null; then
+                echo "::error::$PACKAGE_NAME@$version already exists with different or unavailable integrity"
+                exit 1
+              fi
+              echo "$PACKAGE_NAME@$version already matches the Release archive; skipping publish."
+              ;;
+            404)
+              npm publish "$archive" --ignore-scripts --access public --registry=https://registry.npmjs.org/
+              ;;
+            *)
+              echo "::error::npm registry version lookup returned HTTP $status"
+              exit 1
+              ;;
+          esac

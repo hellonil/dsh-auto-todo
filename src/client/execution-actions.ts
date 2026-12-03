@@ -3,6 +3,32 @@ import type { TaskRun } from './board-model.ts'
 export interface ExecutionWorkspace { workspaceId: string; title: string; path: string }
 export type ExecutionStatus = 'queued' | 'running' | 'waiting' | 'finished' | 'unavailable' | 'submitted'
 export interface ExecutionInput { taskId: string; date: string; workspaceId: string; text: string; requestId: string }
+export type ExecutionReceipt = Pick<ExecutionInput, 'taskId' | 'date' | 'requestId'> & { status: 'submitted' | 'failed' | 'uncertain' }
+
+type ChatSubmission = { abandon(): void; send(): Promise<void> }
+
+export async function submitTaskInChat(input: ExecutionInput, deps: {
+  prepare(input: ExecutionInput): Promise<{ run: TaskRun; proceed: boolean }>
+  begin(sessionId: string, text: string): Promise<ChatSubmission>
+  finish(receipt: ExecutionReceipt): Promise<TaskRun>
+}): Promise<TaskRun> {
+  const { run, proceed } = await deps.prepare(input)
+  if (!proceed || !run.sessionId) return run
+  const { taskId, date, requestId } = input
+  let submission: ChatSubmission | undefined
+  let status: ExecutionReceipt['status'] = 'failed'
+  try {
+    submission = await deps.begin(run.sessionId, input.text)
+    await submission.send()
+    status = 'submitted'
+  } catch (error) {
+    submission?.abandon()
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    if (submission && code !== 'gateway/bad-request' && code !== 'session/model-unavailable'
+      && code !== 'session/writer-held' && code !== 'session/agent-busy') status = 'uncertain'
+  }
+  return deps.finish({ taskId, date, requestId, status })
+}
 
 export function newExecutionRequestId(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
@@ -36,6 +62,7 @@ export function executionStatus(state: SessionState): ExecutionStatus {
 
 interface ExecutionDependencies {
   workspaceList: Source<WorkspaceSnapshot> | undefined
+  statusSource?: Source<ReadonlyMap<string, { running: boolean | undefined; pendingInteraction: unknown }>>
   start(input: ExecutionInput): Promise<TaskRun>
   observe(sessionId: string, signal: AbortSignal): AsyncIterable<SessionState> | undefined
   readState(sessionId: string, signal: AbortSignal): Promise<SessionState>
@@ -55,18 +82,38 @@ export function createExecutionActions(deps: ExecutionDependencies): ExecutionAc
       watch.status = status
       for (const listener of watch.listeners) listener(status)
     }
+    const source = deps.statusSource
+    const fromSource = () => {
+      const state = source?.getSnapshot().get(sessionId)
+      if (state?.pendingInteraction) return 'waiting'
+      if (state?.running === true) return 'running'
+      if (state?.running === false) return 'finished'
+    }
+    let remoteStatus: ExecutionStatus | undefined
+    const sync = () => {
+      const status = fromSource()
+      publish(status === 'finished' && remoteStatus === 'queued' ? 'queued' : status ?? remoteStatus ?? 'unavailable')
+    }
+    const unsubscribe = source?.subscribe(sync)
+    if (unsubscribe) signal.addEventListener('abort', unsubscribe, { once: true })
+    const initial = fromSource()
+    if (initial) publish(initial)
     try {
       const updates = deps.observe(sessionId, signal)
-      if (updates) for await (const state of updates) publish(executionStatus(state))
+      if (updates) for await (const state of updates) {
+        remoteStatus = executionStatus(state)
+        sync()
+      }
     } catch {
-      publish('unavailable')
+      remoteStatus = undefined
     }
     while (!signal.aborted) {
       try {
-        publish(executionStatus(await deps.readState(sessionId, signal)))
+        remoteStatus = executionStatus(await deps.readState(sessionId, signal))
       } catch {
-        publish('unavailable')
+        remoteStatus = undefined
       }
+      sync()
       if (signal.aborted) break
       await new Promise<void>(resolve => {
         const timer = setTimeout(finish, watch.status === 'finished' || watch.status === 'unavailable' ? 12_000 : 2_000)

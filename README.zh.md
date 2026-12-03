@@ -61,6 +61,6 @@ dsh plugin --profile web add ./dsh-auto-todo-0.1.1.tgz
 
 ## 开发与许可
 
-安装开发依赖，使用 `DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness pnpm run bundle` 构建。`DSH_SOURCE_ROOT` 指向同版本且已构建的 DSH 源码检出目录。
+运行 `npm install --no-package-lock` 安装开发依赖，再运行 `npm run bundle` 构建。无需检出 DSH 源码。
 
 [MIT](https://github.com/hellonil/dsh-auto-todo/blob/main/LICENSE).

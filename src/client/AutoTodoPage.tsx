@@ -68,6 +68,8 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
   const [filter, setFilter] = useState<string[]>([])
   const [drafts, setDrafts] = useState<Record<Column, string>>({ must: '', optional: '' })
   const [editing, setEditing] = useState<string | null>(null)
+  const drawerTitleId = useId()
+  const drawerHeading = useRef<HTMLHeadingElement>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; subject: DragSubject } | null>(null)
   const activityState = useActivity(state => state)
   const [syncOpen, setSyncOpen] = useState(false)
@@ -127,12 +129,32 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
     return () => { window.removeEventListener('scroll', hide, true) }
   }, [tooltip])
 
+  const dialogTask = board?.tasks.find(task => task.id === editing)
+  const drawerTaskId = page === 'tasks' ? dialogTask?.id : undefined
+  useEffect(() => {
+    if (drawerTaskId === undefined) return
+    const trigger = [...(pageRef.current?.querySelectorAll<HTMLElement>('[data-kind="task"]') ?? [])]
+      .find(row => row.dataset.id === drawerTaskId)?.querySelector<HTMLButtonElement>('.dsh-auto-todo-taskTitle')
+    drawerHeading.current?.focus()
+    return () => {
+      if (document.activeElement === document.body) trigger?.focus({ preventScroll: true })
+    }
+  }, [drawerTaskId])
+
   if (board === null) {
     return <button type="button" onClick={() => { actions.reset(today) }}>{t('board.reset')}</button>
   }
 
   const narrow = width < 960
-  const dialogTask = editing === null ? undefined : board.tasks.find(task => task.id === editing)
+  function closeEditor(): void {
+    setNoteEdit(null)
+    setEditing(null)
+  }
+
+  function openEditor(id: string): void {
+    setNoteEdit(null)
+    setEditing(id)
+  }
 
   function add(column: Column, title: string): void {
     if (title.trim() === '' || board === null) return
@@ -230,7 +252,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
       const landed = previewRef.current
       setPreview(null)
       if (!moved) {
-        if (subject.kind === 'task') setEditing(subject.id)
+        if (subject.kind === 'task') openEditor(subject.id)
         return
       }
       const immediate = targetAt(ev.clientX, ev.clientY, subject)
@@ -311,14 +333,15 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
   } : null
 
   return (
-    <div ref={pageRef} className={`dsh-auto-todo-page ${narrow ? 'dsh-auto-todo-narrow' : ''} ${dragging ? 'dsh-auto-todo-grabbing' : ''}`}>
+    <div ref={pageRef} data-tasks-page={page === 'tasks' ? '' : undefined}
+      className={`dsh-auto-todo-page ${narrow ? 'dsh-auto-todo-narrow' : ''} ${dragging ? 'dsh-auto-todo-grabbing' : ''}`}>
       <div className="dsh-auto-todo-main">
         <header className="dsh-auto-todo-header">
           <nav className="dsh-auto-todo-switcher" aria-label={t('panel')}>
             {(['tasks', 'stats', 'settings'] as const).map(id => (
               <Button key={id} type="button" size="sm" variant="ghost" className="dsh-auto-todo-switchBtn"
                 aria-current={page === id ? 'page' : undefined}
-                onClick={() => { setPage(id); setTooltip(null) }}>
+                onClick={() => { setPage(id); setTooltip(null); closeEditor() }}>
                 {t(`nav.${id}`)}
               </Button>
             ))}
@@ -337,8 +360,9 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
             </div>
           )}
         </header>
+        <div className="dsh-auto-todo-pageBody" data-task-editor={drawerTaskId !== undefined ? '' : undefined}>
         {page === 'tasks' && (
-          <>
+          <div className="dsh-auto-todo-boardContent">
             <section className="dsh-auto-todo-board">
               {(['must', 'optional'] as const).map((column) => {
                 const rows = rowsFor(board, column, board.viewedDate, filter)
@@ -380,7 +404,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                             paired={preview?.kind === 'pair' && preview.taskId === row.task.id ? board.tasks.find(item => item.id === dragging?.id)?.title : undefined}
                             onPointerDown={(event) => { onRowPointerDown(event, { kind: 'task', id: row.task.id }) }}
                             onMenu={(event) => { openMenu(event, { kind: 'task', id: row.task.id }) }}
-                            onOpen={() => { setEditing(row.task.id) }}
+                            selected={drawerTaskId === row.task.id} onOpen={() => { openEditor(row.task.id) }}
                             onToggle={() => {
                               actions.setCompleted(
                                 row.task.id,
@@ -402,7 +426,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                           onStartRename={() => { setRenaming(row.group.id); setRenameDraft(row.group.title) }}
                           onCommitRename={() => { actions.renameGroup(row.group.id, renameDraft); setRenaming(null) }}
                           onCancelRename={() => { setRenaming(null) }}
-                          onPointerDown={onRowPointerDown} onMenu={openMenu} onOpen={setEditing}
+                          onPointerDown={onRowPointerDown} onMenu={openMenu} onOpen={openEditor} selectedId={drawerTaskId}
                           onToggle={(id) => {
                             const task = row.tasks.find(item => item.id === id)
                             if (task === undefined) return
@@ -465,7 +489,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                 )
               })}
             </div>
-          </>
+          </div>
         )}
         {page === 'stats' && stats !== null && (
           <>
@@ -578,16 +602,25 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
             )}
           </div>
         )}
-      </div>
-      {dialogTask !== undefined && (
-        <Modal open title={t('edit.title')} closeLabel={t('edit.close')} onClose={() => { setEditing(null) }}
-          className="dsh-auto-todo-taskDialog" contentClassName="dsh-auto-todo-taskContent"
-          footer={<>
-            <Button className="dsh-auto-todo-danger" onClick={() => { actions.deleteTask(dialogTask.id); setEditing(null) }}>{t('edit.delete')}</Button>
-            <Button variant="primary" onClick={() => { setEditing(null) }}>{t('edit.close')}</Button>
-          </>}>
+      {drawerTaskId !== undefined && dialogTask !== undefined && (
+        <section key={dialogTask.id} role="dialog" aria-labelledby={drawerTitleId} className="dsh-auto-todo-taskDrawer"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+            event.stopPropagation()
+            closeEditor()
+          }}>
+          <header className="dsh-auto-todo-drawerHead">
+            <div>
+              <h2 id={drawerTitleId} ref={drawerHeading} tabIndex={-1}>{t('edit.title')}</h2>
+              <p>{dialogTask.title}</p>
+            </div>
+            <Button type="button" variant="ghost" aria-label={t('edit.close')} onClick={closeEditor}>
+              <Glyph><path d="m6 6 12 12M18 6 6 18" /></Glyph>
+            </Button>
+          </header>
+          <div className="dsh-auto-todo-taskContent">
           <label className="dsh-auto-todo-fieldLabel">{t('edit.name')}
-            <Input key={dialogTask.id} data-modal-autofocus defaultValue={dialogTask.title} onBlur={(event) => {
+            <Input defaultValue={dialogTask.title} onBlur={(event) => {
               const title = event.target.value.trim() || dialogTask.title
               if (title !== dialogTask.title) actions.updateTask(dialogTask.id, { title })
               event.target.value = title
@@ -647,7 +680,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                   {noteEdit?.noteId === note.id ? (
                     <textarea className="dsh-auto-todo-field" aria-label={t('edit.notes')} value={noteEdit.draft} onChange={(event) => { setNoteEdit({ ...noteEdit, draft: event.target.value }) }}
                       onKeyDown={(event) => {
-                        if (event.key === 'Escape') setNoteEdit(null)
+                        if (event.key === 'Escape' && noteEdit !== null) { event.preventDefault(); setNoteEdit(null) }
                         else submitEnter(event, () => { actions.updateNote(dialogTask.id, note.id, noteEdit.draft); setNoteEdit(null) })
                       }} />
                   ) : (
@@ -661,7 +694,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
             <textarea className="dsh-auto-todo-field" aria-label={t('note.placeholder')} placeholder={t('note.placeholder')} value={noteEdit?.noteId === null ? noteEdit.draft : ''}
               onChange={(event) => { setNoteEdit({ taskId: dialogTask.id, noteId: null, draft: event.target.value }) }}
               onKeyDown={(event) => {
-                if (event.key === 'Escape') setNoteEdit(null)
+                if (event.key === 'Escape' && noteEdit !== null) { event.preventDefault(); setNoteEdit(null) }
                 else submitEnter(event, () => {
                   if (noteEdit?.noteId === null) {
                     actions.addNote(dialogTask.id, noteEdit.draft)
@@ -672,8 +705,15 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
           </section>
           <TaskDetails key={dialogTask.id} task={dialogTask} t={t}
             onUpdate={patch => actions.updateTask(dialogTask.id, patch)} />
-        </Modal>
+          </div>
+          <footer className="dsh-auto-todo-drawerFoot">
+            <Button className="dsh-auto-todo-danger" onClick={() => { actions.deleteTask(dialogTask.id); closeEditor() }}>{t('edit.delete')}</Button>
+            <Button variant="primary" onClick={closeEditor}>{t('edit.close')}</Button>
+          </footer>
+        </section>
       )}
+        </div>
+      </div>
       {syncOpen && (
         <Modal open title={t('sync.title')} closeLabel={t('edit.close')} description={t('sync.body')} onClose={() => { setSyncOpen(false) }}
           className="dsh-auto-todo-syncDialog" contentClassName="dsh-auto-todo-syncContent"
@@ -738,7 +778,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
             const subject = menu.subject
             setMenu(null)
             if (subject.kind === 'group') actions.dissolveGroup(subject.id)
-            else if (id === 'edit') setEditing(subject.id)
+            else if (id === 'edit') openEditor(subject.id)
             else if (id === 'open-session' && menuSessionId !== undefined) void execution?.open(menuSessionId)
             else if (id === 'classify' && menuTask !== undefined) void tasks.classifyTask(menuTask.id)
           }} />
@@ -779,6 +819,7 @@ function GroupRow(props: {
   onPointerDown: (event: ReactPointerEvent, subject: DragSubject) => void
   onMenu: (event: React.MouseEvent, subject: DragSubject) => void
   onOpen: (id: string) => void
+  selectedId: string | undefined
   onToggle: (id: string) => void
   onCopy: (id: string) => void
 }) {
@@ -799,7 +840,7 @@ function GroupRow(props: {
         <strong onDoubleClick={props.onStartRename}>{props.title.trim() === '' ? props.t('group.untitled') : props.title}</strong>
       )}
       {props.tasks.map(task => (
-        <TaskRow key={task.id} task={task} tags={props.board.tags} date={props.board.viewedDate} t={props.t} child
+        <TaskRow key={task.id} task={task} tags={props.board.tags} date={props.board.viewedDate} t={props.t} child selected={props.selectedId === task.id}
           activity={props.activityState[task.id]} copied={props.copied === task.id} execution={props.execution}
           collapsed={props.dragging?.id === task.id && (props.preview?.kind === 'pair' || props.preview?.kind === 'join')}
           paired={undefined}

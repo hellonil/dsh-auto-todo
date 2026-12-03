@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { HostBoard } from '../src/host-board.ts'
 import { addTask, emptyBoard, getTaskRun } from '../src/client/board-model.ts'
-import { decodeTaskRunRequest, startTaskRun } from '../src/task-runner.ts'
+import { decodeTaskRunRequest, finishTaskRun, prepareTaskRun, startTaskRun } from '../src/task-runner.ts'
 
 async function setup(column: 'must' | 'optional' = 'must') {
   const directory = await mkdtemp(join(tmpdir(), 'auto-todo-test-'))
@@ -50,6 +50,18 @@ describe('task execution', () => {
       .resolves.toMatchObject({ status: 'submitted', sessionId: 'new-session' })
     expect(create).toHaveBeenCalledTimes(1)
     expect(prompt).toHaveBeenCalledTimes(2)
+  })
+
+  it('reserves one client submission and persists its receipt idempotently', async () => {
+    const { board, input } = await setup()
+    const create = vi.fn(async () => 'new-session')
+    const sessions = { hasWorkspace: () => true, create }
+    await expect(prepareTaskRun(board, sessions, input)).resolves.toMatchObject({ proceed: true, run: { sessionId: 'new-session', status: 'starting' } })
+    await expect(prepareTaskRun(board, sessions, input)).resolves.toMatchObject({ proceed: false })
+    await expect(prepareTaskRun(board, sessions, { ...input, requestId: randomUUID() })).resolves.toMatchObject({ proceed: false })
+    await expect(finishTaskRun(board, { ...input, status: 'submitted' })).resolves.toMatchObject({ status: 'submitted' })
+    await expect(finishTaskRun(board, { ...input, status: 'failed' })).resolves.toMatchObject({ status: 'submitted' })
+    expect(create).toHaveBeenCalledTimes(1)
   })
 
   it('does not retry an uncertain creation', async () => {

@@ -61,6 +61,6 @@ Manually prompted main agents can use `auto_todo_list`, `auto_todo_get`, `auto_t
 
 ## Development and license
 
-Install the development dependencies. Run `DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness pnpm run bundle` with a built checkout of the matching DSH version.
+Install dependencies with `npm install --no-package-lock`, then run `npm run bundle`. No DSH source checkout is required.
 
 [MIT](https://github.com/hellonil/dsh-auto-todo/blob/main/LICENSE).

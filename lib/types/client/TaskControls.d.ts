@@ -31,6 +31,7 @@ export declare function TaskRow(props: {
     t: Translate;
     execution?: ExecutionActions | undefined;
     activity?: ActivityState | undefined;
+    selected?: boolean;
     copied?: boolean;
     collapsed?: boolean;
     paired?: string | undefined;
