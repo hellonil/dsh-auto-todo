@@ -4,12 +4,16 @@ import { boardActions } from "../board-actions.ts"
 import { emptyBoard, boardDate, type Board } from './board-model.ts'
 
 type LocalActions = BakedActions<Board, typeof boardActions>
-type AddTaskArgs = Parameters<LocalActions['addTask']>
+type CreateAction = 'addTask' | 'addSelectionTask'
+
+export function isCreateAction(name: keyof LocalActions): name is CreateAction {
+  return name === 'addTask' || name === 'addSelectionTask'
+}
 
 /** Both in-memory and workspace actions support the same UI call sites. */
 export type BoardActions = {
   [Name in keyof LocalActions]: (...args: Parameters<LocalActions[Name]>) =>
-    Name extends 'addTask' ? string | null | Promise<string | null> : void | Promise<void>
+    Name extends CreateAction ? string | null | Promise<string | null> : void | Promise<void>
 }
 
 export interface BoardStore extends ObservableSnapshot<Board> {
@@ -30,9 +34,14 @@ export function createBoardStore() {
         ...instance,
         actions: {
           ...instance.actions,
-          addTask(...args: AddTaskArgs): string | null {
+          addTask(...args: Parameters<LocalActions['addTask']>): string | null {
             let id: string | null = null
             instance.store.update(draft => { id = boardActions.addTask(draft, ...args) })
+            return id
+          },
+          addSelectionTask(...args: Parameters<LocalActions['addSelectionTask']>): string | null {
+            let id: string | null = null
+            instance.store.update(draft => { id = boardActions.addSelectionTask(draft, ...args) })
             return id
           },
         },

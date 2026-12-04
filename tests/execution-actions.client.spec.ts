@@ -1,25 +1,49 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createExecutionActions, submitTaskInChat, type ExecutionStatus } from '../src/client/execution-actions.ts'
+import { createExecutionActions, executionStatus, type ExecutionStatus } from '../src/client/execution-actions.ts'
 
 const input = { taskId: 'task', date: '2026-11-30', workspaceId: 'workspace', text: 'Edited prompt', requestId: 'run-request' }
 const run = { sessionId: 'session', workspaceId: input.workspaceId, requestId: input.requestId, status: 'starting' as const }
 
 describe('task execution client', () => {
-  it('registers the chat echo before sending and persists the accepted receipt', async () => {
-    const send = vi.fn(async () => {})
-    const begin = vi.fn(async () => ({ abandon: vi.fn(), send }))
-    const finish = vi.fn(async () => ({ ...run, status: 'submitted' as const }))
-    const deps = { prepare: vi.fn(async () => ({ run, proceed: true })), begin, finish }
+  it('distinguishes queued work, pending input, idle sessions and unknown state', () => {
+    expect(executionStatus({ running: false, queued: true, waiting: false })).toBe('queued')
+    expect(executionStatus({ running: true, queued: false, waiting: true })).toBe('waiting')
+    expect(executionStatus({ running: false, queued: false, waiting: false })).toBe('finished')
+    expect(executionStatus(null)).toBe('unknown')
+    expect(executionStatus({ running: false, queued: false, waiting: false, outcome: 'succeeded' })).toBe('succeeded')
+    expect(executionStatus({ running: false, queued: false, waiting: false, outcome: 'failed' })).toBe('failed')
+  })
 
-    await expect(submitTaskInChat(input, deps)).resolves.toMatchObject({ status: 'submitted' })
-    expect(begin).toHaveBeenCalledExactlyOnceWith('session', 'Edited prompt')
-    expect(begin.mock.invocationCallOrder[0]!).toBeLessThan(send.mock.invocationCallOrder[0]!)
-    expect(send.mock.invocationCallOrder[0]!).toBeLessThan(finish.mock.invocationCallOrder[0]!)
-    expect(finish).toHaveBeenCalledExactlyOnceWith({ taskId: 'task', date: input.date, requestId: input.requestId, status: 'submitted' })
+  it('filters archived sessions while preserving stable workspace snapshots', () => {
+    const items = [{ workspaceId: 'workspace', title: 'Workspace', path: '/workspace', sessionIds: ['first', 'second'] }]
+    let snapshot = { items, state: 'idle', archivedSessionIds: ['first'] }
+    const actions = createExecutionActions({
+      workspaceList: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+      start: async () => run, open: () => {}, readState: async () => null,
+    })
+    const initial = actions.list.getSnapshot()
+    expect(initial?.[0]?.sessionIds).toEqual(['second'])
+    expect(actions.list.getSnapshot()).toBe(initial)
+    snapshot = { ...snapshot, archivedSessionIds: [] }
+    expect(actions.list.getSnapshot()?.[0]?.sessionIds).toEqual(['first', 'second'])
+  })
 
-    deps.prepare.mockResolvedValueOnce({ run, proceed: false })
-    await submitTaskInChat(input, deps)
-    expect(send).toHaveBeenCalledTimes(1)
+  it('recovers from an unavailable read without requiring the native session status service', async () => {
+    vi.useFakeTimers()
+    const readState = vi.fn<Parameters<typeof createExecutionActions>[0]['readState']>()
+      .mockRejectedValueOnce(new Error('connection unavailable'))
+      .mockResolvedValueOnce({ running: true, queued: false, waiting: false })
+      .mockResolvedValue({ running: false, queued: false, waiting: false })
+    const actions = createExecutionActions({ workspaceList: undefined, start: async () => run, open: () => {}, readState })
+    const statuses: ExecutionStatus[] = []
+    actions.watch('session', status => statuses.push(status))
+    try {
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(statuses).toEqual(['unknown', 'running', 'finished'])
+    } finally {
+      actions.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps updating from native session status when state RPCs fail', async () => {
@@ -29,7 +53,6 @@ describe('task execution client', () => {
       workspaceList: undefined,
       start: async () => run,
       open: () => {},
-      async *observe() { throw new Error('unsupported stream') },
       async readState() { throw new Error('unsupported read') },
       statusSource: {
         getSnapshot: () => snapshot,

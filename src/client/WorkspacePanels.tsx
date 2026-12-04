@@ -47,7 +47,7 @@ InjectFace<AutoTodoInjected & WorkspaceSyncInjected> & PropsLocale<'autoTodo'>) 
 }
 
 export function WorkspaceSidebar({ activate, retrySync, useSyncState, ...props }:
-InjectFace<TodayMustInjected & WorkspaceSyncInjected> & PropsLocale<'autoTodo'>) {
+InjectFace<TodayMustInjected & WorkspaceSyncInjected> & PropsLocale<'autoTodo'> & { sessionId?: string | undefined }) {
   useEffect(activate, [activate])
   const state = useSyncState(value => value)
   return <>

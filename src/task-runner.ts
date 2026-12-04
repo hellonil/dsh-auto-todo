@@ -1,3 +1,5 @@
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { hostModule } from './host-dependencies.ts'
 import { z } from 'zod'
 import { taskRunKey, visibleOn, type TaskRun } from './client/board-model.ts'
 import type { HostBoard } from './host-board.ts'
@@ -8,6 +10,7 @@ const requestSchema = z.strictObject({
   workspaceId: z.string().min(1).max(256),
   text: z.string().trim().min(1).max(32_000),
   requestId: z.uuid(),
+  sessionId: z.string().min(1).max(256).optional(),
 })
 
 export type TaskRunRequest = z.infer<typeof requestSchema>
@@ -17,10 +20,19 @@ export function decodeTaskRunRequest(json: string): TaskRunRequest {
   return requestSchema.parse(JSON.parse(json))
 }
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'auto-todo': { kind: 'auto-todo'; requestId: string }
+  }
+}
+
+const { createUserMessage } = await hostModule<typeof import('@deepseek-ai/dsh-llm')>('@deepseek-ai/dsh-llm')
+
 interface SessionOperations {
   hasWorkspace(workspaceId: string): boolean
+  hasSession(workspaceId: string, sessionId: string): boolean
   create(workspaceId: string): Promise<string>
-  prompt(sessionId: string, requestId: string, text: string): Promise<void>
+  resolveAgent(sessionId: string): Promise<{ agent: { followup(message: UserMessage): void } } | { error: unknown }>
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -35,24 +47,31 @@ function attachedSessionFrom(error: unknown): string | undefined {
 }
 
 const definiteCreateFailures = new Set(['workspace/not-found', 'gateway/bad-request', 'session/preset-not-found'])
-const definitePromptFailures = new Set(['gateway/bad-request', 'session/model-unavailable', 'session/writer-held', 'session/agent-busy'])
+const definiteResolveFailures = new Set(['gateway/bad-request', 'session/model-unavailable', 'session/writer-held', 'session/agent-busy', 'session/not-found'])
 
-export async function prepareTaskRun(board: HostBoard, sessions: Omit<SessionOperations, 'prompt'>, input: TaskRunRequest): Promise<{ run: TaskRun; proceed: boolean }> {
-  const { taskId, date, workspaceId, requestId } = input
+async function prepareTaskRun(board: HostBoard, sessions: SessionOperations, input: TaskRunRequest): Promise<{ run: TaskRun; proceed: boolean; reuse?: boolean }> {
+  const { taskId, date, workspaceId, requestId, sessionId: requestedSessionId } = input
   const reservation = await board.mutate(draft => {
     const task = draft.tasks.find(item => item.id === taskId)
     if (!task || !visibleOn(task, date)) throw new Error('This task is no longer in the selected list')
     const key = taskRunKey(task, date)
     const existing = task.runs?.[key]
     if (existing && (existing.requestId === requestId || existing.status !== 'failed')) return { run: existing, proceed: false }
-    if (existing?.sessionId && existing.workspaceId !== workspaceId) throw new Error('Retry must use the existing session and workspace')
+    if (existing?.sessionId && (existing.workspaceId !== workspaceId ||
+        (requestedSessionId !== undefined && requestedSessionId !== existing.sessionId))) {
+      throw new Error('Retry must use the existing session and workspace')
+    }
     if (!sessions.hasWorkspace(workspaceId)) throw new Error('The selected workspace is unavailable')
+    const sessionId = existing?.sessionId ?? requestedSessionId
+    if (sessionId && !sessions.hasSession(workspaceId, sessionId)) {
+      throw new Error('The selected session is unavailable in this workspace')
+    }
     const run: TaskRun = {
       requestId, workspaceId, status: 'starting', startedAt: Date.now(),
-      ...(existing?.sessionId ? { sessionId: existing.sessionId } : {}),
+      ...(sessionId ? { sessionId } : {}),
     }
     ;(task.runs ??= {})[key] = run
-    return { run, proceed: true }
+    return { run, proceed: true, reuse: Boolean(sessionId) }
   })
   if (!reservation.proceed) return reservation
 
@@ -85,26 +104,24 @@ function updateTaskRun(board: HostBoard, input: Pick<TaskRunRequest, 'taskId' | 
   })
 }
 
-function promptFailureStatus(error: unknown): 'failed' | 'uncertain' {
-  return definitePromptFailures.has(errorCode(error) ?? '') ? 'failed' : 'uncertain'
-}
-
-export const finishTaskRunSchema = requestSchema.pick({ taskId: true, date: true, requestId: true }).extend({
-  status: z.enum(['submitted', 'failed', 'uncertain']),
-})
-
-export function finishTaskRun(board: HostBoard, input: z.infer<typeof finishTaskRunSchema>): Promise<TaskRun> {
-  return updateTaskRun(board, input, { status: input.status })
-}
-
 export async function startTaskRun(board: HostBoard, sessions: SessionOperations, input: TaskRunRequest): Promise<TaskRun> {
-  const { run, proceed } = await prepareTaskRun(board, sessions, input)
+  const { run, proceed, reuse } = await prepareTaskRun(board, sessions, input)
   if (!proceed || !run.sessionId) return run
   let status: 'submitted' | 'failed' | 'uncertain' = 'submitted'
   try {
-    await sessions.prompt(run.sessionId, input.requestId, input.text)
+    const target = await sessions.resolveAgent(run.sessionId)
+    if ('error' in target) throw target.error
+    // Agent resolution may resume a session, so verify membership again before delivery.
+    if (reuse && !sessions.hasSession(run.workspaceId, run.sessionId)) {
+      return updateTaskRun(board, input, { status: 'failed' })
+    }
+    // A non-human inbox item wakes the next turn and becomes the native notification card.
+    target.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: input.text }],
+      source: { kind: 'auto-todo', requestId: input.requestId },
+    }))
   } catch (error) {
-    status = promptFailureStatus(error)
+    status = definiteResolveFailures.has(errorCode(error) ?? '') ? 'failed' : 'uncertain'
   }
-  return finishTaskRun(board, { ...input, status })
+  return updateTaskRun(board, input, { status })
 }

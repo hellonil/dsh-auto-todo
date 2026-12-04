@@ -56,6 +56,7 @@ export interface TaskProgress {
 export interface Task {
     /** Stable id. */
     id: string;
+    workspaceId?: string | null;
     /** Row title. */
     title: string;
     /** Column that holds the row. */
@@ -174,6 +175,7 @@ export type BoardRow = {
 };
 /** Fields the editor writes through. */
 export interface TaskPatch {
+    workspaceId?: string | null;
     column?: Column;
     priority?: Priority;
     tagIds?: string[];

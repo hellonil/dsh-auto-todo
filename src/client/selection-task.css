@@ -1,0 +1,82 @@
+.dsh-auto-todo-selection-dialog,
+.dsh-auto-todo-selection-notice {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+.dsh-auto-todo-selection-button {
+  position: fixed;
+  z-index: 100;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-button-floating-fill);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  cursor: pointer;
+}
+
+.dsh-auto-todo-selection-button:focus-visible {
+  background: linear-gradient(var(--dsw-alias-button-floating-hover), var(--dsw-alias-button-floating-hover)), var(--dsw-alias-button-floating-fill);
+}
+
+@media (hover: hover) {
+  .dsh-auto-todo-selection-button:hover {
+    background: linear-gradient(var(--dsw-alias-button-floating-hover), var(--dsw-alias-button-floating-hover)), var(--dsw-alias-button-floating-fill);
+  }
+}
+
+.dsh-auto-todo-selection-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 20px;
+  border-radius: 14px;
+  box-shadow: 0 16px 48px #0004;
+}
+
+.dsh-auto-todo-selection-dialog::backdrop { background: #0007; }
+.dsh-auto-todo-selection-dialog h2 { margin: 0 0 12px; font-size: 17px; }
+.dsh-auto-todo-selection-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 40vh;
+  resize: vertical;
+  color: inherit;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 8px;
+  padding: 10px;
+  font: inherit;
+}
+.dsh-auto-todo-selection-dialog [role='alert'] { color: var(--dsw-alias-state-error-primary); }
+.dsh-auto-todo-selection-dialog form > div { display: flex; justify-content: end; gap: 8px; margin-top: 12px; }
+.dsh-auto-todo-selection-dialog button {
+  color: inherit;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  padding: 6px 14px;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.dsh-auto-todo-selection-dialog button[type='submit'] { background: var(--dsw-static-deepseek-500, #2563eb); color: white; }
+.dsh-auto-todo-selection-dialog button:disabled { opacity: .55; cursor: default; }
+.dsh-auto-todo-selection-notice {
+  position: fixed;
+  z-index: 100;
+  inset: auto 16px 16px auto;
+  padding: 8px 14px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+.dsh-auto-todo-selection-notice:empty { clip-path: inset(50%); }

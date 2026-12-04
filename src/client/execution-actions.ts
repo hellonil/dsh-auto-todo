@@ -1,34 +1,10 @@
 import type { TaskRun } from './board-model.ts'
 
-export interface ExecutionWorkspace { workspaceId: string; title: string; path: string }
-export type ExecutionStatus = 'queued' | 'running' | 'waiting' | 'finished' | 'unavailable' | 'submitted'
-export interface ExecutionInput { taskId: string; date: string; workspaceId: string; text: string; requestId: string }
-export type ExecutionReceipt = Pick<ExecutionInput, 'taskId' | 'date' | 'requestId'> & { status: 'submitted' | 'failed' | 'uncertain' }
-
-type ChatSubmission = { abandon(): void; send(): Promise<void> }
-
-export async function submitTaskInChat(input: ExecutionInput, deps: {
-  prepare(input: ExecutionInput): Promise<{ run: TaskRun; proceed: boolean }>
-  begin(sessionId: string, text: string): Promise<ChatSubmission>
-  finish(receipt: ExecutionReceipt): Promise<TaskRun>
-}): Promise<TaskRun> {
-  const { run, proceed } = await deps.prepare(input)
-  if (!proceed || !run.sessionId) return run
-  const { taskId, date, requestId } = input
-  let submission: ChatSubmission | undefined
-  let status: ExecutionReceipt['status'] = 'failed'
-  try {
-    submission = await deps.begin(run.sessionId, input.text)
-    await submission.send()
-    status = 'submitted'
-  } catch (error) {
-    submission?.abandon()
-    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
-    if (submission && code !== 'gateway/bad-request' && code !== 'session/model-unavailable'
-      && code !== 'session/writer-held' && code !== 'session/agent-busy') status = 'uncertain'
-  }
-  return deps.finish({ taskId, date, requestId, status })
-}
+export interface ExecutionWorkspace { workspaceId: string; title: string; path: string; sessionIds?: readonly string[] }
+export type ExecutionStatus = 'queued' | 'running' | 'waiting' | 'finished' | 'succeeded' | 'failed' | 'unknown'
+export interface ExecutionInput { taskId: string; date: string; workspaceId: string; sessionId?: string; text: string; requestId: string }
+export interface ExecutionSession { title?: string; displayTitle?: string }
+type SessionDirectory = { byId: Readonly<Record<string, ExecutionSession>> }
 
 export function newExecutionRequestId(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
@@ -45,27 +21,29 @@ interface Source<Value> {
 
 export interface ExecutionActions {
   list: Source<readonly ExecutionWorkspace[] | null | undefined>
+  sessions?: Source<SessionDirectory>
   start(input: ExecutionInput): Promise<TaskRun>
   watch(sessionId: string, listener: (status: ExecutionStatus) => void): () => void
   open(sessionId: string): void
 }
 
-type WorkspaceSnapshot = { items: readonly ExecutionWorkspace[]; state: string; phase?: string }
-type SessionState = { running: boolean; queue: readonly unknown[] | null; pendingInput: readonly unknown[] }
+type WorkspaceSnapshot = { items: readonly ExecutionWorkspace[]; archivedSessionIds?: readonly string[]; state: string; phase?: string }
+type SessionState = { running: boolean; queued: boolean; waiting: boolean; outcome?: 'succeeded' | 'failed' }
 
-export function executionStatus(state: SessionState): ExecutionStatus {
-  if (state.pendingInput.length > 0) return 'waiting'
+export function executionStatus(state: SessionState | null): ExecutionStatus {
+  if (!state) return 'unknown'
+  if (state.waiting) return 'waiting'
   if (state.running) return 'running'
-  if (state.queue?.length) return 'queued'
-  return 'finished'
+  if (state.queued) return 'queued'
+  return state.outcome ?? 'finished'
 }
 
 interface ExecutionDependencies {
   workspaceList: Source<WorkspaceSnapshot> | undefined
+  sessions?: Source<SessionDirectory>
   statusSource?: Source<ReadonlyMap<string, { running: boolean | undefined; pendingInteraction: unknown }>>
   start(input: ExecutionInput): Promise<TaskRun>
-  observe(sessionId: string, signal: AbortSignal): AsyncIterable<SessionState> | undefined
-  readState(sessionId: string, signal: AbortSignal): Promise<SessionState>
+  readState(sessionId: string, signal: AbortSignal): Promise<SessionState | null>
   open(sessionId: string): void
 }
 
@@ -73,6 +51,8 @@ export function createExecutionActions(deps: ExecutionDependencies): ExecutionAc
   type Watch = { abort: AbortController; listeners: Set<(status: ExecutionStatus) => void>; status: ExecutionStatus }
   const watches = new Map<string, Watch>()
   const list = deps.workspaceList
+  let lastSnapshot: WorkspaceSnapshot | undefined
+  let selectableWorkspaces: readonly ExecutionWorkspace[] = []
   let disposed = false
 
   async function stream(sessionId: string, watch: Watch) {
@@ -83,40 +63,27 @@ export function createExecutionActions(deps: ExecutionDependencies): ExecutionAc
       for (const listener of watch.listeners) listener(status)
     }
     const source = deps.statusSource
-    const fromSource = () => {
-      const state = source?.getSnapshot().get(sessionId)
-      if (state?.pendingInteraction) return 'waiting'
-      if (state?.running === true) return 'running'
-      if (state?.running === false) return 'finished'
-    }
-    let remoteStatus: ExecutionStatus | undefined
+    let remoteState: SessionState | null = null
     const sync = () => {
-      const status = fromSource()
-      publish(status === 'finished' && remoteStatus === 'queued' ? 'queued' : status ?? remoteStatus ?? 'unavailable')
+      const state = source?.getSnapshot().get(sessionId)
+      if (state?.pendingInteraction || remoteState?.waiting) publish('waiting')
+      else if (state?.running === true) publish('running')
+      else if (state?.running === false && !remoteState?.queued) publish(remoteState?.outcome ?? 'finished')
+      else publish(executionStatus(remoteState))
     }
     const unsubscribe = source?.subscribe(sync)
     if (unsubscribe) signal.addEventListener('abort', unsubscribe, { once: true })
-    const initial = fromSource()
-    if (initial) publish(initial)
-    try {
-      const updates = deps.observe(sessionId, signal)
-      if (updates) for await (const state of updates) {
-        remoteStatus = executionStatus(state)
-        sync()
-      }
-    } catch {
-      remoteStatus = undefined
-    }
+    sync()
     while (!signal.aborted) {
       try {
-        remoteStatus = executionStatus(await deps.readState(sessionId, signal))
+        remoteState = await deps.readState(sessionId, signal)
       } catch {
-        remoteStatus = undefined
+        remoteState = null
       }
       sync()
       if (signal.aborted) break
       await new Promise<void>(resolve => {
-        const timer = setTimeout(finish, watch.status === 'finished' || watch.status === 'unavailable' ? 12_000 : 2_000)
+        const timer = setTimeout(finish, watch.status === 'finished' ? 12_000 : 2_000)
         function finish() {
           clearTimeout(timer)
           signal.removeEventListener('abort', finish)
@@ -133,17 +100,25 @@ export function createExecutionActions(deps: ExecutionDependencies): ExecutionAc
         const snapshot = list?.getSnapshot()
         if (!snapshot || snapshot.state === 'error') return null
         if (snapshot.state === 'loading' || snapshot.phase === 'pending') return undefined
-        return snapshot.items
+        if (snapshot !== lastSnapshot) {
+          const archived = new Set(snapshot.archivedSessionIds)
+          selectableWorkspaces = archived.size ? snapshot.items.map(item => ({
+            ...item, sessionIds: item.sessionIds?.filter(id => !archived.has(id)) ?? [],
+          })) : snapshot.items
+          lastSnapshot = snapshot
+        }
+        return selectableWorkspaces
       },
       subscribe(listener) { return list?.subscribe(listener) ?? (() => {}) },
     },
+    ...(deps.sessions ? { sessions: deps.sessions } : {}),
     start: deps.start,
     open: deps.open,
     watch(sessionId, listener) {
-      if (disposed) { listener('unavailable'); return () => {} }
+      if (disposed) { listener('unknown'); return () => {} }
       let current = watches.get(sessionId)
       if (!current) {
-        current = { abort: new AbortController(), listeners: new Set(), status: 'submitted' }
+        current = { abort: new AbortController(), listeners: new Set(), status: 'unknown' }
         watches.set(sessionId, current)
         void stream(sessionId, current)
       }

@@ -21,12 +21,13 @@ const details = z.strictObject({
   acceptanceCriteria: z.string().optional(), blockedReason: z.string().optional(),
 })
 const patch = z.strictObject({
+  workspaceId: id.nullable().optional(),
   title: z.string().optional(), start: date.optional(), due: date.nullable().optional(),
   time: z.union([time, z.literal('')]).nullable().optional(), recurrence: recurrence.optional(),
   column: column.optional(), priority: priority.optional(), tagIds: ids.optional(), details: details.optional(), progressEntry: z.string().optional(),
 })
 const task = z.object({
-  id, title: z.string(), column, start: date, due: date.nullable(), time: time.nullable(), recurrence,
+  id, title: z.string(), workspaceId: id.nullable().optional(), column, start: date, due: date.nullable(), time: time.nullable(), recurrence,
   priority: priority.default(DEFAULT_PRIORITY), inboxCompletedOn: date.nullable().optional(),
   runs: z.record(z.union([z.literal('inbox'), date]), run).optional(),
   tagIds: ids, notes: z.array(z.object({ id, text: z.string() })),
@@ -49,6 +50,7 @@ const drop = z.discriminatedUnion('kind', [
 ])
 const argumentsByAction = {
   addTask: z.tuple([column, z.string(), date, ids, count]),
+  addSelectionTask: z.tuple([z.string().trim().min(1), id.nullable(), count.max(8_640_000_000_000_000)]),
   setCompleted: z.tuple([id, date, z.boolean()]),
   updateTask: z.tuple([id, patch, date.optional()]),
   addNote: z.tuple([id, z.string()]),
@@ -62,6 +64,10 @@ const argumentsByAction = {
   moveToInspiration: z.tuple([id, count]),
   setInspirationStatus: z.tuple([id, status]),
   addTaskTags: z.tuple([id, ids, z.string().optional()]),
+  enrichTask: z.tuple([id, z.strictObject({
+    title: z.string().trim().min(1).max(500).optional(), description: z.string().trim().min(1).max(4000).optional(),
+    start: date.optional(), due: date.optional(), priority: priority.optional(), tagIds: ids.optional(), workspaceId: id.optional(),
+  }), z.string()]),
   syncDay: z.tuple([date, date]),
   clearDay: z.tuple([date]),
   renameGroup: z.tuple([id, z.string()]),
@@ -94,8 +100,18 @@ export function decodeBoard(value: unknown): Board {
 }
 
 /** Parse RPC input before acquiring the write lock. */
-export function decodeBoardOperation(json: string): (draft: Board) => string | null | void {
+export function decodeBoardCommand(json: string, hasWorkspace?: (id: string) => boolean) {
   const { name, args } = operation.parse(JSON.parse(json))
   const validated = argumentsByAction[name].parse(args)
-  return draft => Reflect.apply(boardActions[name], undefined, [draft, ...validated]) as string | null | void
+  const input = validated[1]
+  const workspaceId = name === 'addSelectionTask' ? input
+    : (name === 'updateTask' || name === 'enrichTask') && input && typeof input === 'object' && 'workspaceId' in input
+      ? input.workspaceId : undefined
+  if (typeof workspaceId === 'string' && hasWorkspace && !hasWorkspace(workspaceId)) throw new Error('Unknown task workspace')
+  return { name, args: validated, apply: (draft: Board) =>
+    Reflect.apply(boardActions[name], undefined, [draft, ...validated]) as string | null | void }
+}
+
+export function decodeBoardOperation(json: string, hasWorkspace?: (id: string) => boolean) {
+  return decodeBoardCommand(json, hasWorkspace).apply
 }

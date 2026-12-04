@@ -17,10 +17,12 @@ import { loadDshModels, type ModelActions } from './model-actions.ts'
 import { captureBoardImport } from './board-seed.ts'
 import { createWorkspaceBoard } from './workspace-board.ts'
 import { createTaskActions } from './task-actions.ts'
-import { createExecutionActions, submitTaskInChat, type ExecutionInput, type ExecutionReceipt } from './execution-actions.ts'
+import { createExecutionActions } from './execution-actions.ts'
 import type { TaskRun } from './board-model.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh } from './locales.ts'
+import { mountSelectionTask } from './selection-task.ts'
 import boardCss from './AutoTodoPage.css?inline'
+import selectionCss from './selection-task.css?inline'
 
 /** Sidebar entry and main panel id. */
 export const PANEL_ID = 'auto-todo' as MainPanelId
@@ -44,7 +46,7 @@ export function mountBoard(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.pluginCss = 'dsh-auto-todo'
-    style.textContent = boardCss
+    style.textContent = boardCss + '\n' + selectionCss
     document.head.appendChild(style)
     return () => { style.remove() }
   }, 'auto-todo: board styles')
@@ -62,70 +64,30 @@ export function mountBoard(ctx: Context): void {
   type SessionId = Parameters<typeof ctx.remote.session.state>[0]['sessionId']
   const workspaceService: { list: WorkspaceSource } | undefined = ctx.get('workspaces')
   const navigation: { openSession(sessionId: SessionId): void } | undefined = ctx.get('uiWorkspace')
-  type ClientSession = {
-    beginSubmission(input: { text: string; mode: 'queue'; attachments: []; onRetire(): void }): { requestId: string; abandon(): void }
-    prompt(content: { type: 'text'; text: string }[], mode: 'queue', signal: AbortSignal, requestId: string): Promise<RemoteResult<unknown>>
-  }
-  const sessions: {
-    list: { getSnapshot(): { byId: Partial<Record<SessionId, unknown>> } }
-    refresh(): Promise<void>
-    retain(id: SessionId, options: { source: 'controllerOperation' }): { binding: { session: ClientSession }; release(): void }
-  } | undefined = ctx.get('sessions')
   type StatusSource = Parameters<typeof createExecutionActions>[0]['statusSource']
   const statusSource: StatusSource = ctx.get('uiSession.sessionStatus')
-  const activeSubmissions = new Set<() => void>()
-  async function taskRunRpc<T>(name: 'startTaskRun' | 'prepareTaskRun' | 'finishTaskRun', input: ExecutionInput | ExecutionReceipt): Promise<T> {
-    return JSON.parse(await read(api.boardApply(JSON.stringify({ name, request: JSON.stringify(input) })))) as T
-  }
+  const sessions: { list: NonNullable<Parameters<typeof createExecutionActions>[0]['sessions']> } | undefined = ctx.get('sessions')
   const execution = createExecutionActions({
     workspaceList: workspaceService?.list,
+    ...(sessions?.list ? { sessions: sessions.list } : {}),
     ...(statusSource ? { statusSource } : {}),
     async start(input) {
-      try {
-        if (!sessions) return await taskRunRpc<TaskRun>('startTaskRun', input)
-        return await submitTaskInChat(input, {
-          prepare: request => taskRunRpc('prepareTaskRun', request),
-          async begin(id, text) {
-            const sessionId = id as SessionId
-            if (!sessions.list.getSnapshot().byId[sessionId]) await sessions.refresh()
-            const reference = sessions.retain(sessionId, { source: 'controllerOperation' })
-            const timer = setTimeout(release, 120_000)
-            function release() {
-              if (!activeSubmissions.delete(release)) return
-              clearTimeout(timer)
-              reference.release()
-            }
-            activeSubmissions.add(release)
-            try {
-              const { session } = reference.binding
-              const submission = session.beginSubmission({ text, mode: 'queue', attachments: [], onRetire: () => queueMicrotask(release) })
-              return {
-                abandon() { submission.abandon(); release() },
-                async send() {
-                  await read(session.prompt([{ type: 'text', text }], 'queue',
-                    AbortSignal.timeout(30_000), submission.requestId))
-                },
-              }
-            } catch (error) {
-              release()
-              throw error
-            }
-          },
-          finish: receipt => taskRunRpc('finishTaskRun', receipt),
-        })
-      } finally { void retrySync() }
+      const operation = JSON.stringify({ name: 'startTaskRun', request: JSON.stringify(input) })
+      try { return JSON.parse(await read(api.boardApply(operation))) as TaskRun }
+      finally { void retrySync() }
     },
-    observe: (sessionId, signal) => ctx.remote.session.observeState?.({ sessionId: sessionId as SessionId }, signal),
-    readState: (sessionId, signal) => read(ctx.remote.session.state({ sessionId: sessionId as SessionId }, signal)),
+    async readState(sessionId, signal) {
+      const operation = JSON.stringify({ name: 'taskRunStatus', request: sessionId })
+      signal.throwIfAborted()
+      const result = await read(api.boardApply(operation))
+      return JSON.parse(result) as Awaited<ReturnType<Parameters<typeof createExecutionActions>[0]['readState']>>
+    },
     open(sessionId) {
       if (!navigation) throw new Error('Workspace navigation is unavailable')
       navigation.openSession(sessionId as SessionId)
     },
   })
-  ctx.effect(() => () => {
-    execution.dispose()
-    for (const release of activeSubmissions) release()
-  }, 'auto-todo: task sessions')
+  ctx.effect(() => execution.dispose, 'auto-todo: task sessions')
   ctx.effect(() => workspace.dispose, 'auto-todo: workspace sync')
   const model: ModelActions = {
     settings: () => read(api.settings()),
@@ -137,12 +99,38 @@ export function mountBoard(ctx: Context): void {
       async () => read(api.dshModels()),
     ),
     save: request => read(api.save(request)),
+    async memorySettings() {
+      return JSON.parse(await read(api.boardApply(JSON.stringify({ name: 'memorySettings' }))))
+    },
+    async saveMemorySettings(request) {
+      return JSON.parse(await read(api.boardApply(JSON.stringify({ name: 'saveMemorySettings', request }))))
+    },
+    async hindsightStatus() {
+      return JSON.parse(await read(api.boardApply(JSON.stringify({ name: 'hindsightStatus' }))))
+    },
     models: (request, signal) => read(api.models(request, signal)),
     classify: (task, signal) => read(api.classify(task, signal)),
+    async enrich(task, signal) {
+      signal.throwIfAborted()
+      const result = await read(api.boardApply(JSON.stringify({ name: 'enrichNewTask', request: JSON.stringify(task) })))
+      signal.throwIfAborted()
+      return JSON.parse(result) as Awaited<ReturnType<ModelActions['enrich']>>
+    },
     describeTag: (content, signal) => read(api.describeTag(content, signal)),
   }
-  const { activity, dispose, ...tasks } = createTaskActions(store, model)
+  const { activity, dispose, ...tasks } = createTaskActions(store, model, workspace.ensureReady)
   ctx.effect(() => dispose, 'auto-todo: task classification')
+  ctx.inject(['uiSession', 'workspaces'], child => {
+    const session: { adapter?: { current?: { getSnapshot(): { props: { sessionId?: string } } } } } | undefined = child.get('uiSession')
+    const workspaces: { list: WorkspaceSource } | undefined = child.get('workspaces')
+    child.effect(() => mountSelectionTask(document, {
+      currentSession: () => session?.adapter?.current?.getSnapshot().props.sessionId,
+      workspaceFor: sessionId => workspaces?.list?.getSnapshot().items
+        .find(item => item.sessionIds?.includes(sessionId))?.workspaceId,
+      create: tasks.addSelectionTask,
+      copy: key => t(`selection.${key}`),
+    }), 'auto-todo: selection task')
+  })
   const hooks = { board: store, activity, syncState: status }
   const activateMain = () => workspace.attach(true)
   const activateSidebar = () => workspace.attach(false)

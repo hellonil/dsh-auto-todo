@@ -2,7 +2,7 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { boardActions } from '../board-actions.ts'
 import { emptyBoard, isBoard, boardDate, type Board, type TaskPatch } from './board-model.ts'
-import type { BoardActions, BoardStore } from './board-store.ts'
+import { isCreateAction, type BoardActions, type BoardStore } from './board-store.ts'
 
 export interface BoardRemote {
   boardSnapshot(revision: number): Promise<string>
@@ -97,8 +97,8 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
     status.update(draft => { draft.hasBoard = true; draft.load = 'ready' })
   }
 
-  async function checkMigration(missing: boolean): Promise<boolean> {
-    if (mainViews === 0 || migrationChecked) return false
+  async function checkMigration(missing: boolean, initialize: boolean): Promise<boolean> {
+    if ((!initialize && mainViews === 0) || migrationChecked) return false
     try {
       const source = importSource(missing)
       const payload = source === null ? null : fullPayload(await remote.boardImport(source))
@@ -130,7 +130,7 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
     timer = setTimeout(() => { void refresh() }, hidden ? HIDDEN_POLL : pollDelay)
   }
 
-  function refresh(): Promise<boolean> {
+  function refresh(initialize = false): Promise<boolean> {
     if (disposed) return Promise.resolve(false)
     if (reading !== undefined) return reading
     clearTimer()
@@ -150,7 +150,7 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
           throw new Error('Workspace snapshot has no board for the requested revision')
         }
         if (revision >= 0) markReady()
-        const migrated = await checkMigration(snapshot === null)
+        const migrated = await checkMigration(snapshot === null, initialize)
         if (disposed) return false
         if (revision >= 0) markReady()
         else status.update(draft => { draft.load = 'needsImport' })
@@ -181,7 +181,7 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
           write.reject(new Error('Auto-todo workspace client was disposed'))
           return
         }
-        if (write.name === 'addTask' && payload.result !== null && typeof payload.result !== 'string') {
+        if (isCreateAction(write.name) && payload.result !== null && typeof payload.result !== 'string') {
           throw new Error('Missing auto-todo task ID')
         }
         accept(payload.revision, payload.board)
@@ -200,7 +200,7 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
   }
 
   function send(name: ActionName, args: unknown[]): Promise<unknown> {
-    if (disposed || revision < 0) return Promise.resolve(name === 'addTask' ? null : undefined)
+    if (disposed || revision < 0) return Promise.resolve(isCreateAction(name) ? null : undefined)
     const json = JSON.stringify({ name, args })
     const result = new Promise<unknown>((resolve, reject) => {
       const write: PendingWrite = { name, json, resolve, reject }
@@ -261,6 +261,11 @@ export function createWorkspaceBoard(remote: BoardRemote, importSource: (include
     store,
     status,
     attach,
+    async ensureReady(): Promise<void> {
+      if (revision < 0 && reading !== undefined) await reading
+      if (revision < 0) await refresh(true)
+      if (disposed || revision < 0) throw new Error('Auto-todo workspace board is unavailable')
+    },
     async retry(): Promise<void> {
       const failures = saveFailures
       pollDelay = FAST_POLL

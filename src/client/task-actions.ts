@@ -1,7 +1,7 @@
 /** Shared task creation and classification for both task views. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TaskClassification } from '../types.ts'
-import { taskClassificationFingerprint } from '../board-actions.ts'
+import { suggestedTaskPatch, taskClassificationFingerprint, taskEnrichmentContext } from '../board-actions.ts'
 import { isBoard, type Column } from './board-model.ts'
 import type { BoardStore } from './board-store.ts'
 import type { ModelActions } from './model-actions.ts'
@@ -9,7 +9,9 @@ import type { ModelActions } from './model-actions.ts'
 export type ActivityState = 'classifying' | 'classifyFailed' | 'classifyNoTags'
 export type TaskActivity = Partial<Record<string, ActivityState>>
 
-export function createTaskActions(store: BoardStore, model: Pick<ModelActions, 'classify'>) {
+export function createTaskActions(
+  store: BoardStore, model: Pick<ModelActions, 'classify' | 'enrich'>, ensureReady?: () => Promise<void>,
+) {
   const activity = createSnapshotStore<TaskActivity>({})
   const pending = new Map<string, AbortController>()
   let disposed = false
@@ -21,7 +23,7 @@ export function createTaskActions(store: BoardStore, model: Pick<ModelActions, '
     })
   }
 
-  async function classify(id: string, automatic: boolean): Promise<void> {
+  async function classify(id: string, automatic: boolean, preserveSelection = false): Promise<void> {
     if (disposed) return
     const source = store.getSnapshot()
     if (!isBoard(source)) return
@@ -38,7 +40,7 @@ export function createTaskActions(store: BoardStore, model: Pick<ModelActions, '
     }
     const assigned = source.tags.filter(tag => task.tagIds.includes(tag.id))
     const candidates = source.tags.filter(tag => !task.tagIds.includes(tag.id))
-    if (candidates.length === 0) {
+    if (!automatic && candidates.length === 0) {
       setActivity(id, !automatic && source.tags.length === 0 ? 'classifyNoTags' : undefined)
       return
     }
@@ -49,21 +51,34 @@ export function createTaskActions(store: BoardStore, model: Pick<ModelActions, '
       assignedTags: assigned.map(({ name, description }) => ({ name, description })),
       candidates: candidates.map(({ name, description }) => ({ name, description })),
     }
+    const enrichment = automatic ? taskEnrichmentContext(source, id) : undefined
     const controller = new AbortController()
     pending.set(id, controller)
     setActivity(id, 'classifying')
 
     function isCurrent(): boolean {
       const board = store.getSnapshot()
-      return isBoard(board) && taskClassificationFingerprint(board, id) === fingerprint
+      return isBoard(board) && (enrichment === undefined
+        ? taskClassificationFingerprint(board, id) === fingerprint
+        : taskEnrichmentContext(board, id)?.fingerprint === enrichment.fingerprint)
     }
 
     try {
-      const indexes = await model.classify(input, controller.signal)
-      if (controller.signal.aborted) return
-      if (isCurrent()) {
-        const tagIds = indexes.flatMap(index => candidates[index]?.id ?? [])
-        if (tagIds.length > 0) await store.actions.addTaskTags(id, tagIds, fingerprint)
+      if (enrichment !== undefined) {
+        const result = await model.enrich(enrichment.input, controller.signal)
+        if (!controller.signal.aborted && isCurrent()) {
+          const patch = suggestedTaskPatch(enrichment, result, preserveSelection
+            ? { start: enrichment.task.start, workspaceId: enrichment.task.workspaceId ?? null }
+            : {})
+          if (preserveSelection) delete patch.title
+          await store.actions.enrichTask(id, patch, enrichment.fingerprint)
+        }
+      } else {
+        const indexes = await model.classify(input, controller.signal)
+        if (!controller.signal.aborted && isCurrent()) {
+          const tagIds = indexes.flatMap(index => candidates[index]?.id ?? [])
+          if (tagIds.length > 0) await store.actions.addTaskTags(id, tagIds, fingerprint)
+        }
       }
       if (!controller.signal.aborted) setActivity(id)
     } catch {
@@ -84,6 +99,15 @@ export function createTaskActions(store: BoardStore, model: Pick<ModelActions, '
           if (created !== null) return classify(created, true)
         }, () => {})
       }
+    },
+    async addSelectionTask(title: string, workspaceId: string | null = null, now = Date.now()): Promise<string> {
+      if (title.trim() === '') throw new Error('Enter a task title')
+      if (!disposed) await ensureReady?.()
+      if (disposed || !isBoard(store.getSnapshot())) throw new Error('Auto-todo workspace board is unavailable')
+      const id = await store.actions.addSelectionTask(title, workspaceId, now)
+      if (id === null) throw new Error('Auto-todo task could not be created')
+      void classify(id, true, true)
+      return id
     },
     classifyTask: (id: string) => classify(id, false),
     dispose() {

@@ -2,7 +2,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { type Tag, type Task } from './board-model.ts';
 import type { Translate } from './AutoTodoPage.tsx';
-import type { ExecutionActions } from './execution-actions.ts';
+import type { ExecutionActions, ExecutionStatus } from './execution-actions.ts';
 import type { ActivityState } from './task-actions.ts';
 /** Named tag swatches accepted by the editor. */
 export declare const TAG_COLORS: readonly ["white", "orange", "amber", "green", "cyan", "blue", "violet", "pink", "red"];
@@ -22,6 +22,12 @@ export declare function TaskInput({ label, value, onChange, onSubmit }: {
     value: string;
     onChange: (value: string) => void;
     onSubmit: (value: string) => void;
+}): any;
+export declare function TaskRunIndicator({ status, launchFailed, t, showLabel }: {
+    status?: ExecutionStatus | undefined;
+    launchFailed?: boolean;
+    t: Translate;
+    showLabel?: boolean;
 }): import("react").JSX.Element;
 /** Render a task occurrence and the controls available in its view. */
 export declare function TaskRow(props: {
@@ -31,6 +37,7 @@ export declare function TaskRow(props: {
     t: Translate;
     execution?: ExecutionActions | undefined;
     activity?: ActivityState | undefined;
+    workspaceLabel?: string;
     selected?: boolean;
     copied?: boolean;
     collapsed?: boolean;
@@ -41,8 +48,8 @@ export declare function TaskRow(props: {
     onOpen?: () => void;
     onToggle: () => void;
     onCopy?: () => void;
-}): import("react").JSX.Element;
+}): any;
 /** Render the shared outline frame for the board controls. */
 export declare function Glyph({ children }: {
     children: ReactNode;
-}): import("react").JSX.Element;
+}): any;

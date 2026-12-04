@@ -111,6 +111,7 @@ const detailFields = {
 } as const
 const details = { type: 'object', additionalProperties: false, properties: detailFields } as const
 const patchFields = {
+  workspaceId: { oneOf: [string, { type: 'null' }], description: '现有会话工作区 ID；null 使用默认工作区。' },
   title: string, column, priority, start: date, due: nullableDate, time: nullableTime, recurrence,
   tagIds: { type: 'array', items: string, description: '用现有标签 ID 替换全部标签，空数组清除。' },
   ...detailFields,
@@ -127,7 +128,7 @@ const taskFields = {
   priority: { ...priority, required: true },
   start: { ...date, required: true }, due: { ...nullableDate, required: true },
   time: { ...nullableTime, required: true }, recurrence: { ...recurrence, required: true },
-  tagIds: strings, version: integer, blocked: boolean,
+  tagIds: strings, workspaceId: { ...patchFields.workspaceId, required: true }, version: integer, blocked: boolean,
 } as const
 const taskDetailSchema = {
   type: 'object', additionalProperties: false,
@@ -158,7 +159,7 @@ function summary(task: Task) {
   return {
     id: task.id, title: task.title, column: task.column, start: task.start, due: task.due,
     time: task.time, recurrence: task.recurrence, tagIds: task.tagIds, priority: taskPriority(task),
-    version: versionOf(task), blocked: blocked(task),
+    workspaceId: task.workspaceId ?? null, version: versionOf(task), blocked: blocked(task),
   }
 }
 
@@ -184,6 +185,7 @@ function checkTags(board: Board, ids: string[] | undefined): void {
 
 function makePatch(args: Omit<TaskPatch, 'details'> & TaskDetails): TaskPatch {
   const patch: TaskPatch = {}
+  if (args.workspaceId !== undefined) patch.workspaceId = args.workspaceId
   if (args.title !== undefined) patch.title = checkedText(args.title, 'title', 500)
   if (args.column !== undefined) patch.column = args.column
   if (args.priority !== undefined) patch.priority = args.priority
@@ -208,7 +210,11 @@ function containsKeyword(task: Task, keyword: string): boolean {
     ...(task.progress ?? []).map(entry => entry.text)].some(value => value.toLowerCase().includes(keyword))
 }
 
-export function registerAgentTools(ctx: Context, service: AgentToolService): void {
+export function registerAgentTools(
+  ctx: Context, service: AgentToolService,
+  enrich?: (task: Task, explicit: TaskPatch, signal: AbortSignal) => Promise<Task | undefined>,
+  hasWorkspace?: (id: string) => boolean,
+): void {
   const admission = { when: ({ agent }: { agent: Agent }) => manualTurn(ctx, agent, true) }
 
   ctx.tools.register(defineTool({
@@ -330,6 +336,7 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
         const start = patch.start ?? boardDate(now)
         checkRange(start, patch.due ?? null)
         checkTags(board, patch.tagIds)
+        if (patch.workspaceId && !hasWorkspace?.(patch.workspaceId)) throw new Error('工作区不存在。')
         const id = addTask(board, patch.column ?? 'optional', patch.title!, start, patch.tagIds ?? [], now)!
         updateTask(board, id, patch, { source: 'agent', now })
         if (key !== undefined) {
@@ -339,7 +346,10 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
         }
         return { task: getTask(board, id), replayed: false }
       })
-      return { task: detail(result.task), replayed: result.replayed }
+      const enriched = !result.replayed
+        ? await enrich?.(result.task, patch, exec.signal).catch(() => undefined)
+        : undefined
+      return { task: detail(enriched ?? result.task), replayed: result.replayed }
     },
   }), admission)
 
@@ -358,6 +368,7 @@ export function registerAgentTools(ctx: Context, service: AgentToolService): voi
         checkVersion(task, expectedVersion)
         checkRange(patch.start ?? task.start, patch.due === undefined ? task.due : patch.due)
         checkTags(board, patch.tagIds)
+        if (patch.workspaceId && !hasWorkspace?.(patch.workspaceId)) throw new Error('工作区不存在。')
         updateTask(board, id, patch, { source: 'agent', now: Date.now() })
         return task
       })

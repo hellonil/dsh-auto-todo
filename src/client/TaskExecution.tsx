@@ -1,24 +1,56 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactNode } from 'react'
 import { Glyph } from './TaskControls.tsx'
 import type { Translate } from './AutoTodoPage.tsx'
 import { getTaskRun, taskRunKey, type Task, type TaskRun } from './board-model.ts'
 import { newExecutionRequestId, type ExecutionActions, type ExecutionStatus } from './execution-actions.ts'
 
-export function TaskExecution(props: { task: Task; date: string; t: Translate; execution: ExecutionActions }) {
+interface TaskExecutionProps {
+  task: Task
+  date: string
+  t: Translate
+  execution: ExecutionActions
+  render: (status: ExecutionStatus | undefined, button: ReactNode, details: ReactNode, failed: boolean) => ReactNode
+}
+
+const EMPTY_SESSION_DIRECTORY = { byId: {} }
+const emptySessionSource: NonNullable<ExecutionActions['sessions']> = {
+  getSnapshot: () => EMPTY_SESSION_DIRECTORY, subscribe: () => () => {},
+}
+
+function useSessionStatus(sessionId: string | undefined, execution: ExecutionActions | undefined): ExecutionStatus | undefined {
+  const [live, setLive] = useState<{ sessionId: string; status: ExecutionStatus }>()
+  useEffect(() => {
+    if (!sessionId || !execution) return
+    let active = true
+    const stop = execution.watch(sessionId, status => {
+      if (active) setLive({ sessionId, status })
+    })
+    return () => { active = false; stop() }
+  }, [execution, sessionId])
+  return sessionId ? live?.sessionId === sessionId ? live.status : 'unknown' : undefined
+}
+
+export function useTaskRunStatus(run: TaskRun | undefined, execution: ExecutionActions | undefined): ExecutionStatus | undefined {
+  const status = useSessionStatus(run?.status === 'submitted' ? run.sessionId : undefined, execution)
+  if (run?.status === 'failed') return 'failed'
+  return run ? status ?? 'unknown' : undefined
+}
+
+export function TaskExecution(props: TaskExecutionProps) {
   return <TaskExecutionForOccurrence key={`${props.task.id}:${taskRunKey(props.task, props.date)}`} {...props} />
 }
 
-function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; date: string; t: Translate; execution: ExecutionActions }) {
+function TaskExecutionForOccurrence({ task, date, t, execution, render }: TaskExecutionProps) {
   const formId = useId()
   const [expanded, setExpanded] = useState(false)
-  const [workspace, setWorkspace] = useState('')
+  const [workspace, setWorkspace] = useState<string>()
+  const [sessionChoice, setSessionChoice] = useState<{ workspaceId: string; sessionId: string }>()
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ kind: 'failed' | 'uncertain'; detail?: string }>()
   const [openFailed, setOpenFailed] = useState(false)
   const [receipt, setReceipt] = useState<TaskRun>()
-  const [live, setLive] = useState<{ sessionId: string; status: ExecutionStatus }>()
-  const [expired, setExpired] = useState(false)
   const inFlight = useRef(false)
   const restoreFocus = useRef(false)
   const play = useRef<HTMLButtonElement>(null)
@@ -27,20 +59,21 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
   const run = receipt && (!stored || (receipt.requestId === stored.requestId && stored.status === 'starting')
     || (receipt.startedAt ?? 0) > (stored.startedAt ?? 0)) ? receipt : stored
   const sessionId = run?.sessionId
-  const tracked = run?.status === 'submitted' ? sessionId : undefined
+  const trackedStatus = useTaskRunStatus(run, execution)
   const workspaces = useSyncExternalStore(execution.list.subscribe, execution.list.getSnapshot)
   const canStart = run === undefined || run.status === 'failed'
-  const selected = sessionId && run ? run.workspaceId : workspace
+  const preferredWorkspace = task.workspaceId ?? workspaces?.find(item => item.title === 'default-workspace')?.workspaceId
+  const selected = sessionId && run ? run.workspaceId : workspace ?? preferredWorkspace ?? ''
+  const selectedWorkspace = workspaces?.find(item => item.workspaceId === selected)
+  const sessionIds = selectedWorkspace?.sessionIds ?? []
+  const selectedSession = sessionId ?? (sessionChoice?.workspaceId === selected ? sessionChoice.sessionId : undefined)
+  const sessionUnavailable = Boolean(selectedSession && !sessionId && !sessionIds.includes(selectedSession))
+  const canSubmit = Boolean(selectedWorkspace && !sessionUnavailable && text.trim())
+  const sessionSource = (expanded && execution.sessions) || emptySessionSource
+  const { byId } = useSyncExternalStore(sessionSource.subscribe, sessionSource.getSnapshot)
+  const sessionLabel = (id: string) => byId[id]?.title?.trim() || byId[id]?.displayTitle?.trim() || id
+  const previewStatus = useSessionStatus(expanded && canStart && !sessionUnavailable ? selectedSession : undefined, execution)
 
-  useEffect(() => tracked ? execution.watch(tracked, status => { setLive({ sessionId: tracked, status }) }) : undefined, [execution, tracked])
-  useEffect(() => {
-    setExpired(false)
-    if (run?.status !== 'starting') return undefined
-    const remaining = (run.startedAt ?? 0) + 60_000 - Date.now()
-    if (remaining <= 0) { setExpired(true); return undefined }
-    const timer = setTimeout(() => { setExpired(true) }, remaining)
-    return () => { clearTimeout(timer) }
-  }, [run?.requestId, run?.startedAt, run?.status])
   useEffect(() => {
     if (expanded) picker.current?.focus()
     else if (!busy && restoreFocus.current) {
@@ -49,14 +82,15 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
     }
   }, [expanded, busy])
 
-  const status = busy ? 'starting'
-    : error?.kind ?? ((expired && run?.status === 'starting') ? 'uncertain'
-      : run?.status === 'submitted' ? (live && live.sessionId === tracked ? live.status : 'submitted')
-      : run?.status)
+  const status: ExecutionStatus | undefined = busy ? 'unknown'
+    : error ? error.kind === 'failed' ? 'failed' : 'unknown'
+    : previewStatus ?? trackedStatus
+  const launchIssue = !busy && (error?.kind ?? (run?.status === 'failed' ? 'failed' : undefined))
 
   function dismiss() {
     restoreFocus.current = true
     setExpanded(false)
+    setSessionChoice(undefined)
     if (!busy && play.current && !play.current.disabled) play.current.focus()
   }
 
@@ -66,8 +100,7 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
     catch { setOpenFailed(true) }
   }
 
-  return <>
-    <button ref={play} type="button" data-no-drag className="dsh-auto-todo-iconBtn dsh-auto-todo-runToggle"
+  const button = <button ref={play} type="button" data-no-drag className="dsh-auto-todo-iconBtn dsh-auto-todo-runToggle"
       disabled={busy || (!canStart && !sessionId)} aria-label={t(canStart ? 'run.configure' : 'run.open')}
       title={t(canStart ? 'run.configure' : 'run.open')} aria-expanded={canStart ? expanded : undefined}
       aria-controls={expanded && canStart ? formId : undefined} onClick={() => {
@@ -77,13 +110,13 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
         if (!text) setText(task.title)
         setExpanded(true)
       }}><Glyph><path d="M8 5.5v13l10-6.5z" /></Glyph></button>
-    {(status || openFailed || (expanded && canStart)) && <div data-no-drag className="dsh-auto-todo-runDetails">
-      {status && <span className="dsh-auto-todo-runStatus" role={error ? 'alert' : 'status'}>{t(`run.${status}`)}{error?.detail && ` · ${error.detail}`}</span>}
-      {openFailed && <span role="alert">{t('run.unavailable')}</span>}
+  const details = (launchIssue || openFailed || (sessionId && canStart) || (expanded && canStart)) && <div data-no-drag className="dsh-auto-todo-runDetails">
+      {launchIssue && <span role="alert">{t(`run.${launchIssue}`)}{error?.detail && ` · ${error.detail}`}</span>}
+      {openFailed && <span role="alert">{t('run.openFailed')}</span>}
       {sessionId && canStart && <button type="button" className="dsh-auto-todo-today" onClick={openSession}>{t('run.open')}</button>}
       {expanded && canStart && <form id={formId} className="dsh-auto-todo-runForm" onSubmit={event => {
         event.preventDefault()
-        if (inFlight.current || !text.trim() || !workspaces?.some(item => item.workspaceId === selected)) return
+        if (inFlight.current || !canSubmit) return
         inFlight.current = true
         setBusy(true)
         setError(undefined)
@@ -92,7 +125,10 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
           try {
             const requestId = newExecutionRequestId()
             sent = true
-            const result = await execution.start({ taskId: task.id, date, workspaceId: selected, text: text.trim(), requestId })
+            const result = await execution.start({
+              taskId: task.id, date, workspaceId: selected, text: text.trim(), requestId,
+              ...(selectedSession ? { sessionId: selectedSession } : {}),
+            })
             setReceipt(result)
             if (result.status !== 'failed') dismiss()
           } catch (reason: unknown) {
@@ -112,7 +148,7 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
       }}>
         <label className="dsh-auto-todo-fieldLabel">{t('run.workspace')}
           <select ref={picker} className="dsh-auto-todo-field" value={selected} disabled={busy || Boolean(sessionId) || !workspaces?.length}
-            onChange={event => { setWorkspace(event.target.value) }}>
+            onChange={event => { setWorkspace(event.target.value); setSessionChoice(undefined); setError(undefined) }}>
             <option value="">{t('run.selectWorkspace')}</option>
             {workspaces?.map(item => <option key={item.workspaceId} value={item.workspaceId} title={item.path}>
               {item.title && workspaces.some(other => other.workspaceId !== item.workspaceId && other.title === item.title)
@@ -120,15 +156,29 @@ function TaskExecutionForOccurrence({ task, date, t, execution }: { task: Task; 
             </option>)}
           </select>
         </label>
-        {!workspaces?.length && <span role="status">{t(workspaces === null ? 'run.unavailable' : workspaces === undefined ? 'run.loading' : 'run.noWorkspaces')}</span>}
+        {!workspaces?.length && <span role="status">{t(workspaces === null ? 'run.workspaceUnavailable' : workspaces === undefined ? 'run.loading' : 'run.noWorkspaces')}</span>}
+        <label className="dsh-auto-todo-fieldLabel">{t('run.session')}
+          <select className="dsh-auto-todo-field" value={selectedSession ?? ''}
+            disabled={busy || Boolean(sessionId) || !selectedWorkspace}
+            onChange={event => {
+              const id = event.target.value
+              setSessionChoice(id ? { workspaceId: selected, sessionId: id } : undefined)
+              setError(undefined)
+            }}>
+            <option value="">{t('run.newSession')}</option>
+            {selectedSession && !sessionIds.includes(selectedSession) &&
+              <option value={selectedSession} disabled>{sessionUnavailable ? t('run.sessionUnavailable') : sessionLabel(selectedSession)}</option>}
+            {sessionIds.map(id => <option key={id} value={id}>{sessionLabel(id)}</option>)}
+          </select>
+        </label>
         <label className="dsh-auto-todo-fieldLabel">{t('run.text')}
           <textarea className="dsh-auto-todo-field" rows={3} maxLength={32_000} value={text} disabled={busy} onChange={event => { setText(event.target.value) }} />
         </label>
         <div className="dsh-auto-todo-runActions">
           <button type="button" className="dsh-auto-todo-today" disabled={busy} onClick={dismiss}>{t('run.cancel')}</button>
-          <button type="submit" className="dsh-auto-todo-today" disabled={busy || !text.trim() || !workspaces?.some(item => item.workspaceId === selected)}>{t('run.execute')}</button>
+          <button type="submit" className="dsh-auto-todo-today" disabled={busy || !canSubmit}>{t('run.execute')}</button>
         </div>
       </form>}
-    </div>}
-  </>
+    </div>
+  return render(status, button, details, Boolean(launchIssue))
 }

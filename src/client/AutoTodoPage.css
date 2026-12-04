@@ -134,9 +134,7 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
 .dsh-auto-todo-today,
 .dsh-auto-todo-tag,
 .dsh-auto-todo-tagOn,
-.dsh-auto-todo-pin,
-.dsh-auto-todo-box,
-.dsh-auto-todo-boxOn {
+.dsh-auto-todo-pin {
   border: 0.5px solid var(--line);
   background: transparent;
   color: inherit;
@@ -268,7 +266,7 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
   background: var(--dsw-alias-interactive-bg-selected);
 }
 
-.dsh-auto-todo-row[data-task-summary] > .dsh-auto-todo-taskText {
+.dsh-auto-todo-row > .dsh-auto-todo-taskText {
   flex: 1 1 0;
 }
 
@@ -276,8 +274,8 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
   font-weight: 600;
 }
 
+.dsh-auto-todo-taskAttributes,
 .dsh-auto-todo-taskMeta,
-.dsh-auto-todo-taskTag,
 .dsh-auto-todo-taskSchedule {
   display: flex;
   align-items: center;
@@ -285,12 +283,64 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
   gap: 4px;
 }
 
+.dsh-auto-todo-taskPrimary > :is(button, span) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-auto-todo-taskAttributes,
 .dsh-auto-todo-taskMeta {
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  margin-block-start: 2px;
+  margin-block-start: 4px;
+  gap: 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.dsh-auto-todo-taskAttributes > *,
+.dsh-auto-todo-taskMeta > .dsh-auto-todo-pill {
+  flex-shrink: 0;
+}
+
+.dsh-auto-todo-taskSchedule {
   color: var(--muted);
   font-size: 12px;
+}
+
+.dsh-auto-todo-taskState {
+  --dot-color: var(--muted);
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 12px;
+  block-size: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--dot-color);
+  border-radius: 50%;
+  corner-shape: round;
+  color: var(--dot-color);
+  font: 700 9px/1 system-ui, sans-serif;
+}
+
+.dsh-auto-todo-taskState[data-tone="queued"] { --dot-color: var(--dsw-alias-brand-primary); }
+.dsh-auto-todo-taskState[data-tone="running"] { --dot-color: var(--dsw-alias-state-success-primary, #16834f); }
+.dsh-auto-todo-taskState[data-tone="waiting"] { --dot-color: var(--dsw-alias-state-warning-primary, #ba6000); }
+.dsh-auto-todo-taskState[data-tone="failed"] { --dot-color: var(--danger); }
+.dsh-auto-todo-taskState[data-tone="unknown"] { border-style: dashed; }
+.dsh-auto-todo-taskState:is([data-tone="queued"], [data-tone="running"], [data-tone="finished"], [data-tone="failed"]) {
+  background: var(--dot-color);
+  color: var(--paper);
+}
+
+.dsh-auto-todo-stateLabel {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .dsh-auto-todo-taskSchedule svg {
@@ -331,10 +381,6 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
 
 .dsh-auto-todo-row:has(> .dsh-auto-todo-runDetails) {
   flex-wrap: wrap;
-}
-
-.dsh-auto-todo-row:has(> .dsh-auto-todo-runToggle) > .dsh-auto-todo-taskText {
-  flex: 1 1 0;
 }
 
 .dsh-auto-todo-priority {
@@ -425,40 +471,84 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
   color: var(--danger);
 }
 
-.dsh-auto-todo-box,
-.dsh-auto-todo-boxOn {
+.dsh-auto-todo-box {
+  display: grid;
+  place-items: center;
   box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  min-width: 16px;
-  min-height: 16px;
+  inline-size: 28px;
+  block-size: 28px;
   flex: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  corner-shape: round;
-  line-height: 0;
-}
-
-.dsh-auto-todo-box {
+  border: 0;
+  border-radius: 8px;
   background: transparent;
+  color: var(--ink);
 }
 
-.dsh-auto-todo-boxOn {
-  background: var(--ink);
+.dsh-auto-todo-boxMark {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 1px solid var(--muted);
+  border-radius: 5px;
+  background: var(--card);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.dsh-auto-todo-boxMark svg {
+  inline-size: 14px;
+  block-size: 14px;
+  opacity: 0;
+}
+
+.dsh-auto-todo-box[aria-checked="true"] .dsh-auto-todo-boxMark {
   border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
 }
 
-.dsh-auto-todo-boxOn::after {
-  content: "";
-  display: block;
-  width: 8px;
-  height: 4px;
-  margin: 3px auto 0;
-  border-bottom: 1.5px solid var(--paper);
-  border-left: 1.5px solid var(--paper);
-  transform: rotate(-45deg);
+.dsh-auto-todo-box[aria-checked="true"] svg {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .dsh-auto-todo-box:hover {
+    background: var(--well);
+  }
+
+  .dsh-auto-todo-box:hover .dsh-auto-todo-boxMark {
+    border-color: var(--ink);
+  }
+}
+
+.dsh-auto-todo-box:active .dsh-auto-todo-boxMark {
+  transform: scale(0.88);
+}
+
+.dsh-auto-todo-box:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .dsh-auto-todo-box {
+    inline-size: 44px;
+    block-size: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsh-auto-todo-row .dsh-auto-todo-box,
+  .dsh-auto-todo-boxMark {
+    transition: none;
+  }
+
+  .dsh-auto-todo-box:active .dsh-auto-todo-boxMark {
+    transform: none;
+  }
 }
 
 .dsh-auto-todo-doneTitle {
@@ -658,10 +748,22 @@ html[data-platform="darwin"][data-fullscreen] [data-sidebar-collapsed] .dsh-auto
 }
 
 .dsh-auto-todo-settingRow + .dsh-auto-todo-settingRow,
+.dsh-auto-todo-memoryHelp + .dsh-auto-todo-settingRow,
 .dsh-auto-todo-sectionHeader + .dsh-auto-todo-settingRow {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dsh-auto-todo-settingsCard .dsh-auto-todo-memoryToggle {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 44px;
+}
+
+.dsh-auto-todo-memoryToggle input {
+  inline-size: 18px;
+  block-size: 18px;
+  margin: 0;
 }
 
 .dsh-auto-todo-keyField {
@@ -1163,8 +1265,7 @@ button[class*='swatch-'] {
 .dsh-auto-todo-today:active,
 .dsh-auto-todo-syncRow:active,
 .dsh-auto-todo-tag:active,
-.dsh-auto-todo-tagOn:active,
-.dsh-auto-todo-box:active {
+.dsh-auto-todo-tagOn:active {
   background: var(--card-2);
 }
 
@@ -1246,10 +1347,50 @@ button[class*='swatch-'] {
 
 .dsh-auto-todo-drawerHead h2:focus { outline: none; }
 
-.dsh-auto-todo-drawerHead p {
-  margin: 4px 0 0;
-  color: var(--muted);
+.dsh-auto-todo-drawerHeading {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.dsh-auto-todo-drawerTitleFrame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dsh-auto-todo-drawerTitleFrame > .dsh-auto-todo-drawerTitle {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The hidden copy sizes the editor to the full wrapped title. */
+.dsh-auto-todo-drawerTitleFrame > span { visibility: hidden; }
+
+.dsh-auto-todo-drawerTitleFrame > textarea.dsh-auto-todo-drawerTitle {
+  appearance: none;
+  block-size: 100%;
+  resize: none;
+  overflow: hidden;
+  outline: none;
+  box-shadow: none;
+}
+
+.dsh-auto-todo-drawerState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 6px;
 }
 
 .dsh-auto-todo-taskDrawer .dsh-auto-todo-taskContent {
@@ -1316,15 +1457,11 @@ button[class*='swatch-'] {
   border-radius: var(--dsw-radius-md);
 }
 
-.dsh-auto-todo-editorTags summary {
+.dsh-auto-todo-editorTagsHeading {
+  margin: 0;
   padding: 8px 12px;
-  cursor: pointer;
+  font-size: inherit;
   font-weight: 500;
-}
-
-.dsh-auto-todo-editorTagCount {
-  margin-inline-start: 8px;
-  color: var(--dsw-alias-label-secondary);
 }
 
 .dsh-auto-todo-editorTagList {
@@ -1455,10 +1592,6 @@ button[class*='swatch-'] {
 
 .dsh-auto-todo-syncRow[aria-pressed="true"] {
   background: var(--dsw-alias-interactive-bg-selected);
-}
-
-.dsh-auto-todo-box:hover {
-  border-color: var(--ink);
 }
 
 .dsh-auto-todo-column input:hover {

@@ -44,6 +44,8 @@ export default class AutoTodoModel extends TypertRemoteService {
      * @returns available model names.
      */
     models(request: TaskModelUpdate, signal: AbortSignal): Promise<string[]>;
+    private hasWorkspace;
+    private enrich;
     private generate;
     /**
      * Select existing tags for one task using its title, tags and notes.

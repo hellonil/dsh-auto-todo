@@ -86,7 +86,9 @@ export class HostBoard {
     })
   }
 
-  async apply<T>(operation: (draft: Board, requests: CreateRequests) => T) {
+  async apply<T>(operation: (draft: Board, requests: CreateRequests) => T,
+    committed?: (previous: Board, current: Board, revision: number) => void,
+  ) {
     await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
     return await withFileLock(this.file, async () => {
       const saved = await this.load()
@@ -106,6 +108,7 @@ export class HostBoard {
       decodeBoard(board)
       const next = { revision, board, imported: saved.imported, requests }
       await this.write(next)
+      committed?.(saved.board, board, revision)
       return { ...snapshot(next), result }
     })
   }

@@ -50,7 +50,11 @@ dsh plugin --profile web add ./dsh-auto-todo-0.1.1.tgz
 
 The board is stored on the DSH Host in `data/auto-todo/board.json`, shared by workspaces in the same profile. New profiles start empty unless an existing browser board is imported. If the Host already has a board, its data takes priority.
 
-Automatic and manual classification send task text and candidate tag descriptions to your configured provider. You can use the DSH default model or set up JEV in the board settings. Editing tasks and viewing activity use the local board.
+New tasks use one JSON response from the configured model for the title, start date (today in Asia/Shanghai by default), and priority, with optional notes, existing tags, due date, and an existing DSH session workspace. A title rewrite requires a note and preserves the original wording. An unspecified workspace uses the default. Model failures do not prevent task creation. Manual classification still only adds tags. Automatic suggestions in JEV mode require an endpoint that supports `chat/completions`.
+
+With preference memory enabled, manual changes to a task’s title, notes, tags, start date, due date, priority, workspace, or completion enter one Host queue after a successful save. The first edit opens a fixed five-minute window. Each window produces one background model request, and batches run in order across workspaces. Pending learning is not replayed after a restart.
+
+In **Settings → Memory**, preference memory is enabled by default and uses Markdown at `data/auto-todo/preferences.md` in the Host profile. You can select Hindsight instead to use AutoToDo’s dedicated bank at http://127.0.0.1:9077. All workspaces in the profile use the selected source. Each source keeps its own distilled rules. Turning memory off stops learning and recall and keeps the stored preferences. New tasks read the selected source before enrichment when memory is enabled. Memory errors do not block ordinary enrichment.
 
 <details>
 <summary>Agent tools</summary>

@@ -3,7 +3,7 @@
  * The page keeps viewing state and uses the board store for task edits.
  */
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import {
   Button, IconChevronDownOutlineRegular, IconDatabaseOutlineRegular, IconChecklistOutlineRegular, Input, Menu, Modal,
@@ -22,11 +22,12 @@ import {
 import type { BoardActions } from './board-store.ts'
 import type { ModelActions } from './model-actions.ts'
 import type { ExecutionActions } from './execution-actions.ts'
+import { useTaskRunStatus } from './TaskExecution.tsx'
 import type { TaskActions, TaskActivity } from './task-actions.ts'
 import { ModelSettings } from './ModelSettings.tsx'
+import { MemorySettings } from './MemorySettings.tsx'
 import { EditTag, type TagDraft } from './EditTag.tsx'
-import { Glyph, submitEnter, tagPaint, TaskInput, TaskRow } from './TaskControls.tsx'
-import { TaskDetails } from './TaskDetails.tsx'
+import { Glyph, submitEnter, tagPaint, TaskInput, TaskRow, TaskRunIndicator } from './TaskControls.tsx'
 
 /** Services injected into the daily task board. */
 export interface AutoTodoInjected {
@@ -41,6 +42,9 @@ export interface AutoTodoInjected {
 
 /** Framework props for the tasks main panel. */
 export type AutoTodoPageProps = InjectFace<AutoTodoInjected> & PropsLocale<'autoTodo'>
+
+const noWorkspaces = () => undefined
+const noWorkspaceSubscription = () => () => {}
 
 type PageId = 'tasks' | 'stats' | 'settings'
 /** Daily task dictionary translator. */
@@ -61,6 +65,9 @@ function dayText(iso: string, t: Translate): string {
  * @returns the tasks or stats page.
  */
 export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, execution, now, t }: AutoTodoPageProps) {
+  const workspaces = useSyncExternalStore(execution?.list.subscribe ?? noWorkspaceSubscription, execution?.list.getSnapshot ?? noWorkspaces)
+  const workspaceLabels = new Map(workspaces?.map(item => [item.workspaceId,
+    item.title === 'default-workspace' ? t('edit.defaultWorkspace') : item.title || item.path]))
   const stored = useBoard(state => state)
   const board = isBoard(stored) ? stored : null
   const [page, setPage] = useState<PageId>('tasks')
@@ -70,6 +77,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
   const [editing, setEditing] = useState<string | null>(null)
   const drawerTitleId = useId()
   const drawerHeading = useRef<HTMLHeadingElement>(null)
+  const drawerRef = useRef<HTMLElement>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; subject: DragSubject } | null>(null)
   const activityState = useActivity(state => state)
   const [syncOpen, setSyncOpen] = useState(false)
@@ -82,7 +90,8 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
   const [clearOpen, setClearOpen] = useState(false)
   const [inboxOpen, setInboxOpen] = useState(false)
   const inboxId = useId()
-  const [settingsPage, setSettingsPage] = useState<'model' | 'tags'>('model')
+  const [settingsPage, setSettingsPage] = useState<'model' | 'memory' | 'tags'>('model')
+  const [memoryOpened, setMemoryOpened] = useState(false)
   const [tagDraft, setTagDraft] = useState<TagDraft | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [noteEdit, setNoteEdit] = useState<{ taskId: string; noteId: string | null; draft: string } | null>(null)
@@ -135,8 +144,17 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
     if (drawerTaskId === undefined) return
     const trigger = [...(pageRef.current?.querySelectorAll<HTMLElement>('[data-kind="task"]') ?? [])]
       .find(row => row.dataset.id === drawerTaskId)?.querySelector<HTMLButtonElement>('.dsh-auto-todo-taskTitle')
+    const dismissOutside = (event: MouseEvent): void => {
+      const target = event.target
+      if (!(target instanceof Element) || drawerRef.current?.contains(target)) return
+      const taskRow = target.closest('[data-task-summary]')
+      if (taskRow && pageRef.current?.contains(taskRow) && !target.closest('[data-no-drag]')) return
+      closeEditor()
+    }
+    document.addEventListener('click', dismissOutside, true)
     drawerHeading.current?.focus()
     return () => {
+      document.removeEventListener('click', dismissOutside, true)
       if (document.activeElement === document.body) trigger?.focus({ preventScroll: true })
     }
   }, [drawerTaskId])
@@ -399,6 +417,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                         if (row.kind === 'task') {
                           return [line, <TaskRow key={row.task.id} task={row.task} tags={board.tags}
                             date={board.viewedDate} t={t} execution={execution}
+                            workspaceLabel={row.task.workspaceId ? workspaceLabels.get(row.task.workspaceId) ?? t('edit.missingWorkspace') : t('edit.defaultWorkspace')}
                             activity={activityState[row.task.id]}
                             copied={copied === row.task.id} collapsed={dragging?.id === row.task.id && (preview?.kind === 'pair' || preview?.kind === 'join')}
                             paired={preview?.kind === 'pair' && preview.taskId === row.task.id ? board.tasks.find(item => item.id === dragging?.id)?.title : undefined}
@@ -421,7 +440,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                           tasks={row.tasks}
                           column={column}
                           renaming={renaming === row.group.id} draft={renameDraft} t={t} board={board}
-                          activityState={activityState} copied={copied} dragging={dragging} preview={preview} execution={execution}
+                          activityState={activityState} copied={copied} dragging={dragging} preview={preview} execution={execution} workspaceLabels={workspaceLabels}
                           onRenameDraft={setRenameDraft}
                           onStartRename={() => { setRenaming(row.group.id); setRenameDraft(row.group.title) }}
                           onCommitRename={() => { actions.renameGroup(row.group.id, renameDraft); setRenaming(null) }}
@@ -570,10 +589,22 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
             <nav className="dsh-auto-todo-settingsNav" aria-label={t('nav.settings')}>
               <Button icon={<IconDatabaseOutlineRegular />} className="dsh-auto-todo-settingsTab"
                 aria-current={settingsPage === 'model' ? 'page' : undefined} onClick={() => { setSettingsPage('model') }}>{t('settings.model')}</Button>
+              <Button icon={(
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 5.5a3 3 0 0 0-5.8-1A4 4 0 0 0 3.5 11a4 4 0 0 0 1.8 6.5 3.5 3.5 0 0 0 6.7 1.1 3.5 3.5 0 0 0 6.7-1.1 4 4 0 0 0 1.8-6.5 4 4 0 0 0-2.7-6.5 3 3 0 0 0-5.8 1v13.1Z" />
+                  <path d="M6.2 4.5a3 3 0 0 0 1.3 3M17.8 4.5a3 3 0 0 1-1.3 3M3.5 11a3.5 3.5 0 0 1 3.5 0m13.5 0a3.5 3.5 0 0 0-3.5 0M5.3 17.5a3.5 3.5 0 0 1 2.7-3m10.7 3a3.5 3.5 0 0 0-2.7-3" />
+                </svg>
+              )} className="dsh-auto-todo-settingsTab"
+                aria-current={settingsPage === 'memory' ? 'page' : undefined} onClick={() => {
+                  setMemoryOpened(true)
+                  setSettingsPage('memory')
+                }}>{t('memory.title')}</Button>
               <Button icon={<IconChecklistOutlineRegular />} className="dsh-auto-todo-settingsTab"
                 aria-current={settingsPage === 'tags' ? 'page' : undefined} onClick={() => { setSettingsPage('tags') }}>{t('tags.settings')}</Button>
             </nav>
             <div hidden={settingsPage !== 'model'}><ModelSettings model={model} t={t} /></div>
+            {memoryOpened && <div hidden={settingsPage !== 'memory'}><MemorySettings model={model} t={t} /></div>}
             {settingsPage === 'tags' && (
               <section className="dsh-auto-todo-settingsContent">
                 <div className="dsh-auto-todo-sectionHeader">
@@ -603,29 +634,21 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
           </div>
         )}
       {drawerTaskId !== undefined && dialogTask !== undefined && (
-        <section key={dialogTask.id} role="dialog" aria-labelledby={drawerTitleId} className="dsh-auto-todo-taskDrawer"
+        <section key={dialogTask.id} ref={drawerRef} role="dialog" aria-labelledby={drawerTitleId} className="dsh-auto-todo-taskDrawer"
           onKeyDown={(event) => {
             if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
             event.stopPropagation()
             closeEditor()
           }}>
           <header className="dsh-auto-todo-drawerHead">
-            <div>
-              <h2 id={drawerTitleId} ref={drawerHeading} tabIndex={-1}>{t('edit.title')}</h2>
-              <p>{dialogTask.title}</p>
-            </div>
+            <DrawerHeading task={dialogTask} date={board.viewedDate} execution={execution} t={t}
+              id={drawerTitleId} headingRef={drawerHeading}
+              onRename={title => { actions.updateTask(dialogTask.id, { title }) }} />
             <Button type="button" variant="ghost" aria-label={t('edit.close')} onClick={closeEditor}>
               <Glyph><path d="m6 6 12 12M18 6 6 18" /></Glyph>
             </Button>
           </header>
           <div className="dsh-auto-todo-taskContent">
-          <label className="dsh-auto-todo-fieldLabel">{t('edit.name')}
-            <Input defaultValue={dialogTask.title} onBlur={(event) => {
-              const title = event.target.value.trim() || dialogTask.title
-              if (title !== dialogTask.title) actions.updateTask(dialogTask.id, { title })
-              event.target.value = title
-            }} />
-          </label>
           <div className="dsh-auto-todo-dialogFields">
             <label className="dsh-auto-todo-fieldLabel">{t('edit.start')}<Input type="date" value={dialogTask.start} onChange={(event) => { actions.updateTask(dialogTask.id, { start: event.target.value }) }} /></label>
             <div className="dsh-auto-todo-dueField">
@@ -643,6 +666,18 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                 <option value="weekday">{t('edit.recurrenceWeekday')}</option>
               </select>
             </label>
+            <label className="dsh-auto-todo-fieldLabel">{t('run.workspace')}
+              <select className="dsh-auto-todo-field" value={dialogTask.workspaceId ?? ''}
+                onChange={event => { actions.updateTask(dialogTask.id, { workspaceId: event.target.value || null }) }}>
+                <option value="">{t('edit.defaultWorkspace')}</option>
+                {dialogTask.workspaceId && !workspaces?.some(item => item.workspaceId === dialogTask.workspaceId) &&
+                  <option value={dialogTask.workspaceId} disabled>{t('edit.missingWorkspace')}</option>}
+                {workspaces?.map(item => <option key={item.workspaceId} value={item.workspaceId} title={item.path}>
+                  {item.title === 'default-workspace' ? t('edit.defaultWorkspace') : item.title || item.path}
+                  {workspaces.some(other => other.workspaceId !== item.workspaceId && other.title === item.title) ? ' — ' + item.path : ''}
+                </option>)}
+              </select>
+            </label>
             <label className="dsh-auto-todo-fieldLabel">{t('edit.priority')}
               <select className="dsh-auto-todo-field" value={taskPriority(dialogTask)} onChange={(event) => {
                 const priority = PRIORITIES.find(value => value === event.target.value)
@@ -652,11 +687,8 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
               </select>
             </label>
           </div>
-          <details key={`tags-${dialogTask.id}`} className="dsh-auto-todo-editorTags">
-            <summary>
-              <span>{t('tags.settings')}</span>
-              <span className="dsh-auto-todo-editorTagCount">{dialogTask.tagIds.length}</span>
-            </summary>
+          <section className="dsh-auto-todo-editorTags" aria-label={t('tags.settings')}>
+            <h3 className="dsh-auto-todo-editorTagsHeading">{t('tags.settings')}</h3>
             <div className="dsh-auto-todo-editorTagList">
               {board.tags.length === 0 && <p>{t('edit.tagsEmpty')}</p>}
               {board.tags.map((tag) => {
@@ -668,7 +700,7 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                 )
               })}
             </div>
-          </details>
+          </section>
           <section className="dsh-auto-todo-dialogSection dsh-auto-todo-taskSection">
             <h3>{t('edit.notes')}</h3>
             {dialogTask.notes.length === 0 && <p>{t('edit.notesEmpty')}</p>}
@@ -703,8 +735,6 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
                 })
               }} />
           </section>
-          <TaskDetails key={dialogTask.id} task={dialogTask} t={t}
-            onUpdate={patch => actions.updateTask(dialogTask.id, patch)} />
           </div>
           <footer className="dsh-auto-todo-drawerFoot">
             <Button className="dsh-auto-todo-danger" onClick={() => { actions.deleteTask(dialogTask.id); closeEditor() }}>{t('edit.delete')}</Button>
@@ -787,6 +817,44 @@ export function AutoTodoPage({ useBoard, useActivity, actions, model, tasks, exe
   )
 }
 
+function DrawerHeading({ task, date, execution, t, id, headingRef, onRename }: {
+  task: Task; date: string; execution: ExecutionActions | undefined; t: Translate
+  id: string; headingRef: React.RefObject<HTMLHeadingElement>; onRename: (title: string) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const cancelled = useRef(false)
+  const run = getTaskRun(task, date)
+  const status = useTaskRunStatus(run, execution)
+  return <div className="dsh-auto-todo-drawerHeading">
+    <h2 id={id} ref={headingRef} tabIndex={-1} aria-label={task.title}>
+      <span className="dsh-auto-todo-drawerTitleFrame">
+        <span className="dsh-auto-todo-drawerTitle" aria-hidden="true">{draft ?? task.title}{'\u200b'}</span>
+        <textarea className="dsh-auto-todo-drawerTitle" aria-label={t('edit.name')} rows={1}
+          readOnly={draft === null} value={draft ?? task.title}
+          onFocus={() => {
+            cancelled.current = false
+            setDraft(task.title)
+          }}
+          onChange={event => { setDraft(event.target.value) }}
+          onBlur={event => {
+            const title = event.currentTarget.value.trim()
+            if (!cancelled.current && title && title !== task.title) onRename(title)
+            setDraft(null)
+          }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+            event.preventDefault()
+            event.stopPropagation()
+            cancelled.current = event.key === 'Escape'
+            event.currentTarget.blur()
+            headingRef.current?.focus()
+          }} />
+      </span>
+    </h2>
+    <TaskRunIndicator status={status} launchFailed={run?.status === 'failed'} t={t} showLabel />
+  </div>
+}
+
 function Ring({ rate, label }: { rate: number | null; label: string }) {
   const length = 2 * Math.PI * 6
   const offset = rate === null ? length : length * (1 - rate)
@@ -820,6 +888,7 @@ function GroupRow(props: {
   onMenu: (event: React.MouseEvent, subject: DragSubject) => void
   onOpen: (id: string) => void
   selectedId: string | undefined
+  workspaceLabels: ReadonlyMap<string, string>
   onToggle: (id: string) => void
   onCopy: (id: string) => void
 }) {
@@ -842,6 +911,7 @@ function GroupRow(props: {
       {props.tasks.map(task => (
         <TaskRow key={task.id} task={task} tags={props.board.tags} date={props.board.viewedDate} t={props.t} child selected={props.selectedId === task.id}
           activity={props.activityState[task.id]} copied={props.copied === task.id} execution={props.execution}
+          workspaceLabel={task.workspaceId ? props.workspaceLabels.get(task.workspaceId) ?? props.t('edit.missingWorkspace') : props.t('edit.defaultWorkspace')}
           collapsed={props.dragging?.id === task.id && (props.preview?.kind === 'pair' || props.preview?.kind === 'join')}
           paired={undefined}
           onPointerDown={(event) => { event.stopPropagation(); props.onPointerDown(event, { kind: 'task', id: task.id }) }}
